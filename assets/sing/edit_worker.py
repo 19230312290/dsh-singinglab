@@ -187,7 +187,7 @@ def accomp(d: Path, key: int) -> dict:
     if not out.exists():
         y = _get_acc(d, bs, key)
         tmp = d / f"accomp{bs:+d}.tmp.wav"
-        sf.write(tmp, np.clip(y, -1, 1), P.SR, subtype="PCM_16")
+        sf.write(tmp, y, P.SR, subtype="FLOAT")
         P.run(["ffmpeg", "-v", "error", "-y", "-i", str(tmp), "-c:a", "libmp3lame", "-q:a", "3", str(out)])
         tmp.unlink(missing_ok=True)
     return {"file": str(out), "shift": bs}
@@ -240,13 +240,11 @@ def save(d: Path, cfg_path: str, f0: np.ndarray, key: int) -> dict:
     work = Path(tempfile.mkdtemp(prefix="singinglab-save-"))
     try:
         cover = work / "cover.wav"
-        sf.write(cover, voc, sr, subtype="PCM_16")
+        sf.write(cover, voc, sr, subtype="FLOAT")
         acc = work / "acc.wav"
-        sf.write(acc, np.clip(_get_acc(d, P.backing_shift(int(key)), key), -1, 1), P.SR, subtype="PCM_16")
+        sf.write(acc, _get_acc(d, P.backing_shift(int(key)), key), P.SR, subtype="FLOAT")
         tmp = work / "mix.mp3"
-        graph = ("[0:a]aresample=44100,loudnorm=I=-16:TP=-2:LRA=11,aformat=channel_layouts=stereo[v];"
-                 "[v][1:a]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95[m]")  # 和 prepare.mix_song 一样，伴奏 0.6、和声 0.4 已经乘过了
-        P.run(["ffmpeg", "-v", "error", "-y", "-i", str(cover), "-i", str(acc), "-filter_complex", graph, "-map", "[m]", "-c:a", "libmp3lame", "-q:a", "2", str(tmp)])
+        P.mix_song(cover, acc, None, tmp, premixed=True)
         shutil.copy(tmp, song_dir / "mix.mp3.new")
         (song_dir / "mix.mp3.new").replace(song_dir / "mix.mp3")
     finally:

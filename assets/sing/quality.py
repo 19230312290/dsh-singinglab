@@ -29,11 +29,14 @@ def measure(work: Path, f0: np.ndarray | None) -> dict:
     n = min(len(mix), len(voc))
     mix, voc = mix[:n], voc[:n]
     power = lambda d: 10 * np.log10(np.mean(10 ** (d / 10)))
-    sing = voc > np.percentile(voc, 95) - 30
+    # 全零或只剩底噪时，纯相对阈值会把整首静音当成演唱。
+    sing = voc > max(np.percentile(voc, 95) - 30, -75)
     out = {"voiceDb": round(float(power(voc) - power(mix)), 1), "singingSec": round(float(sing.sum()) / 10, 1)}
     if (work / "lead.wav").exists():
         lead = level_db(work / "lead.wav")[:n]
-        out["leadLost"] = round(float(np.mean((lead - voc[:len(lead)])[sing[:len(lead)]] < -10)), 3)
+        singing = sing[:len(lead)]
+        lost = (lead - voc[:len(lead)])[singing] < -10
+        out["leadLost"] = round(float(lost.mean()), 3) if len(lost) else 0.0
     if f0 is not None:
         voiced = f0 > 0  # 10 ms 一帧 → 每 10 帧并成 100 ms，过半有音高算这一格测到了
         m = min(len(voiced) // 10, n)

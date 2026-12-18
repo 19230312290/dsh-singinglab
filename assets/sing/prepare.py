@@ -12,6 +12,7 @@
 """
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -24,6 +25,7 @@ from pathlib import Path
 import librosa
 import numpy as np
 import soundfile as sf
+from scipy.ndimage import median_filter
 
 SR = 44100
 TARGET_HZ = 351.0          # 她说话的中位音高
@@ -36,7 +38,9 @@ KEYS = range(-12, 20)      # 候选调，升降都试
 HOARSE_FROM = 42
 HOARSE = (.68, .73, .68, .74, .57, .56, .39, .34, .24, .19, .24, .14, .16, .14, .14, .17, .10, .08, .07, .08, .05, .05,
           .05, .05, .04, .04, .04, .05, .03, .03, .04, .03, .04, .07, .06, .28, .56, .83, .97, .98, 1.0, .99, 1.0, 1.0)
-EDGE = 5                   # 调只看主体：最高、最低各 5% 的音不算。个别极高极低的音不该把整首歌拖进沙的音区
+TAIL = 0.02                # 另看最难唱的 2%，让副歌的一两个长音也能影响定调
+TAIL_WEIGHT = 0.08         # 仍以整首为主，避免把低音一起压出音域
+LOW_SHARE = 0.15           # 超过 15% 的音低于默认声音的 A#3，额外计入低音代价
 NEAR = 0.01               # 和最好的分数差不到 1 个百分点的调算一样好，选离原调最近的
 
 
@@ -58,8 +62,19 @@ def msst(cfg: dict, model: dict, source: Path, out: Path) -> Path:
     shutil.rmtree(inbox, ignore_errors=True); shutil.rmtree(out, ignore_errors=True)
     inbox.mkdir(parents=True); out.mkdir(parents=True)
     shutil.copy(source, inbox / "a.wav")
-    run([cfg["msstPython"], "inference.py", "--model_type", model["type"], "--config_path", model["config"], "--start_check_point", model["checkpoint"],
-         "--input_folder", str(inbox), "--store_dir", str(out)], cwd=cfg["msstDir"])
+    config = model["config"]
+    if cfg.get("recipe") and model["type"] == "bs_roformer":
+        # 货架上的 BS 模型默认一次推 2–4 块，8 GB 卡容易吃满显存。
+        # 只改本次推理副本，保留模型的分块长度、重叠量和训练设置。
+        import yaml
+        settings = yaml.full_load(Path(config).read_text(encoding="utf-8"))
+        if settings["inference"].get("batch_size", 1) > 1:
+            settings["inference"]["batch_size"] = 1
+            local = out / "inference.yaml"
+            local.write_text(yaml.dump(settings, sort_keys=False), encoding="utf-8")
+            config = str(local.resolve())
+    run([cfg["msstPython"], "inference.py", "--model_type", model["type"], "--config_path", config, "--start_check_point", model["checkpoint"],
+         "--input_folder", str(inbox.resolve()), "--store_dir", str(out.resolve())], cwd=cfg["msstDir"])
     return out
 
 
@@ -95,22 +110,33 @@ def sung_f0(vocal: np.ndarray) -> np.ndarray:
     f0, voiced, _ = librosa.pyin(y, fmin=70, fmax=1100, sr=16000, frame_length=1024, hop_length=320, fill_na=0.0)
     # 不按把握筛：低沉粗糙的低音把握普遍很低（升本后醒来：200 Hz 以下平均 0.12），筛掉就只剩高音
     rms = librosa.feature.rms(y=y, frame_length=1024, hop_length=320)[0][: len(f0)]
-    return f0[voiced & (rms > max(float(np.percentile(rms, 95)) * 0.1, 1e-4))]
+    return np.where(voiced & (rms > max(float(np.percentile(rms, 95)) * 0.1, 1e-4)), f0, 0.0)
 
 
-def choose_key(f0: np.ndarray) -> tuple[int, float, dict]:
-    """每个候选调：主体（去掉最高最低各 EDGE%）的每个音查 HOARSE 表，分数 = 平均沙，越低越好。
-    差不到 NEAR 的算一样好，选离原调最近的。返回 调、原唱中位音高、每个调的分数。"""
-    sung = f0[f0 > 0]
+def choose_key(f0: np.ndarray, hop_ms: int = 10) -> tuple[int, float, dict]:
+    """同时衡量全曲和最难唱的持续音。保留停顿，只在打分时去掉短促的测量尖峰。"""
+    voiced = np.isfinite(f0) & (f0 > 0)
+    sung = f0[voiced]
     if not len(sung):
         return 0, TARGET_HZ, {}
-    notes = 12 * np.log2(sung / 440) + 69
-    lo, hi = np.percentile(notes, [EDGE, 100 - EDGE])
-    notes = np.round(notes[(notes >= lo) & (notes <= hi)]).astype(int)
+    notes = np.rint(12 * np.log2(sung / 440) + 69).astype(int)
+    # ±80 ms 中值只用于挑选持续音，不平滑实际唱出来的颤音和滑音。
+    smooth = median_filter(np.where(voiced, f0, 0), size=2 * (80 // hop_ms) + 1, mode="constant")
+    held = smooth[voiced & (smooth > 0)]
+    sustained = np.rint(12 * np.log2(held / 440) + 69).astype(int)
+    count = max(1, math.ceil(len(sustained) * TAIL))
     table = np.array(HOARSE)
-    scores = {k: float(table[np.clip(notes + k - HOARSE_FROM, 0, len(table) - 1)].mean()) for k in KEYS}
+    scores = {}
+    for k in KEYS:
+        risk = table.take(notes + k - HOARSE_FROM, mode="clip").mean()
+        if len(sustained):
+            costs = table.take(sustained + k - HOARSE_FROM, mode="clip")
+            worst = np.partition(costs, -count)[-count:].mean()
+            risk += TAIL_WEIGHT * (worst - risk)
+        low_share = np.mean(notes + k < 58)
+        scores[k] = float(risk + 0.25 * max(0, low_share - LOW_SHARE))
     best = min(scores.values())
-    key = min((k for k in KEYS if scores[k] <= best + NEAR), key=abs)
+    key = min((k for k in KEYS if scores[k] <= best + NEAR + 1e-12), key=abs)
     return key, float(np.median(sung)), {str(k): round(v, 3) for k, v in scores.items()}
 
 
@@ -119,51 +145,87 @@ def backing_shift(key: int) -> int:
     return (key + 6) % 12 - 6
 
 
-def shift_backing(path: Path, key: int) -> None:
+def shift_backing(path: Path, key: int, dest: Path | None = None) -> None:
     """不是八度时伴奏跟着移：Rubber Band，听感比原版薄一点，所以排在八度后面"""
     from pedalboard import Pedalboard, PitchShift
     y, sr = sf.read(path, dtype="float32", always_2d=True)
-    sf.write(path, Pedalboard([PitchShift(semitones=key)])(y.T, sr).T, sr, subtype="PCM_16")
+    sf.write(dest or path, Pedalboard([PitchShift(semitones=key)])(y.T, sr).T, sr, subtype="FLOAT")
 
 
 def rvc(cfg: dict, source: Path, out: Path, key: int, plan: Path | None) -> None:
+    out.unlink(missing_ok=True)  # Applio 某些失败路径只打印报错，避免拿旧歌声继续混音
     run([cfg["rvcPython"], str(Path(__file__).with_name("rvc_convert.py")), "--applio", cfg["applioDir"], "--model", cfg["rvcModel"], "--index", cfg.get("rvcIndex", ""),
          "--input", str(source), "--output", str(out), "--key", str(key), "--index-rate", str(cfg.get("indexRate", 0.3)), "--protect", str(cfg.get("protect", 0.33)),
          *(["--f0-npy", str(plan)] if plan else [])])
+    if not out.is_file() or not sf.info(out).frames:
+        raise RuntimeError("换声没有生成有效音频，请检查声音模型和可用显存")
+
+
+def missing_lead(v: np.ndarray, l: np.ndarray, b: np.ndarray) -> list[tuple[int, int]]:
+    """每格 50 ms。长段允许断续丢失，短段必须在主唱中间而且和声里有足够强的信号。"""
+    active = v > max(np.percentile(v, 95) - 30, -75)
+    lost = active & (l - v < -10)
+    present = active & (l - v > -6)
+    frames = np.flatnonzero(lost)
+    spans = []
+    # 以不足半秒的间隙分组。组内保留已经恢复的主唱，避免整片抹掉正常和声。
+    for group in np.split(frames, np.flatnonzero(np.diff(frames) > 10) + 1):
+        if not len(group):
+            continue
+        long_loss = group[-1] - group[0] + 1 >= 20 and len(group) >= 10
+        # 长段中不足 200 ms 的短暂回升不反复切轨。独立短句要求连续丢失。
+        max_step = 4 if long_loss else 1
+        for run_ in np.split(group, np.flatnonzero(np.diff(group) > max_step) + 1):
+            a, e = int(run_[0]), int(run_[-1]) + 1
+            if len(run_) < 3:
+                continue
+            if long_loss or (np.median(l[run_] - v[run_]) < -15 and np.median(b[run_] - v[run_]) > -4
+                             and present[max(0, a - 5):a].sum() >= 2 and present[e:e + 5].sum() >= 2):
+                spans.append((a, e))
+    return spans
 
 
 def rescue_lead(vocals: Path, lead: Path, back: Path) -> dict:
-    """拆主唱把主唱拆进了和声（对唱的另一个人、被当成和声的独唱）：那几段改用整条人声当主唱，和声轨那几段静音（那里装的就是原唱）。
-    丢 = 在唱、主唱比整条人声低 10 dB 以上（和 quality.py 一样，100 ms 一帧）；空不到 0.5 秒的连起来，短于 1 秒的不管；边上 50 ms 淡入淡出。
-    例：化身孤岛的鲸（张靓颖/赵磊对唱现场版）前半首整段被拆进和声，补回 106 秒。"""
-    voc, sr = sf.read(vocals, dtype="float32"); ld, _ = sf.read(lead, dtype="float32"); bk, _ = sf.read(back, dtype="float32")
-    n = min(len(voc), len(ld), len(bk)); voc, ld, bk = voc[:n], ld[:n], bk[:n]
-    hop = sr // 10
-    level = lambda x: 20 * np.log10(np.sqrt(np.mean(np.square(x[:n // hop * hop]).reshape(n // hop, -1), axis=1)) + 1e-9)
-    v, l = level(voc), level(ld)
-    lost = (v > np.percentile(v, 95) - 30) & (l - v < -10)
-    spans, i = [], 0
-    while i < len(lost):
-        if not lost[i]:
-            i += 1; continue
-        j = i
-        while j + 1 < len(lost) and lost[j + 1: j + 6].any():
-            j += 1
-        if j + 1 - i >= 10:
-            spans.append((i, j + 1))
-        i = j + 1
-    if not spans:
-        return {"rescuedSec": 0.0}
-    g = np.zeros(n, dtype=np.float32); ramp = int(sr * .05)
+    """只在丢主唱处交叉淡化到整条人声，同步淡出和声，避免叠加原唱。"""
+    voc, sr = sf.read(vocals, dtype="float32", always_2d=True)
+    n, hop = len(voc), sr // 20
+
+    def aligned(path):
+        x, rate = sf.read(path, dtype="float32", always_2d=True)
+        if rate != sr or x.shape != voc.shape or not np.isfinite(x).all():
+            raise RuntimeError(f"{path.name} 与人声轨不匹配或包含无效采样，请重新分离")
+        return x
+
+    ld = aligned(lead)
+    # anvuew 等单输出模型只给主唱，按原采样点相减得到和声。
+    residual = not back.exists()
+    bk = voc - ld if residual else aligned(back)
+    if not n or not np.isfinite(voc).all():
+        raise RuntimeError("人声轨为空或包含无效采样，请重新分离")
+
+    def level(x):
+        starts = np.arange(0, n, hop)
+        energy = np.add.reduceat(np.mean(x * x, axis=1), starts)
+        return 10 * np.log10(energy / np.minimum(hop, n - starts) + 1e-18)
+
+    spans = missing_lead(level(voc), level(ld), level(bk))
+    g = np.zeros(n, dtype=np.float32)
     for a, b in spans:
         s, e = a * hop, min(b * hop, n)
         g[s:e] = 1
-        g[max(s - ramp, 0):s] = np.linspace(0, 1, s - max(s - ramp, 0), dtype=np.float32)
-        g[e:min(e + ramp, n)] = np.linspace(1, 0, min(e + ramp, n) - e, dtype=np.float32)
-    G = g[:, None] if voc.ndim == 2 else g
-    sf.write(lead, ld * (1 - G) + voc * G, sr, subtype="PCM_16")
-    sf.write(back, bk * (1 - G), sr, subtype="PCM_16")
-    return {"rescuedSec": round(float(g.sum()) / sr, 1), "spans": [[round(a / 10, 1), round(b / 10, 1)] for a, b in spans]}
+        # 两段很近时取包络的最大值，后一个淡入不能覆盖前一个淡出。
+        left, right = g[max(0, s - hop):s], g[e:e + hop]
+        np.maximum(left, np.linspace(0, 1, len(left)), out=left)
+        np.maximum(right, np.linspace(1, 0, len(right)), out=right)
+    if spans:
+        gain = g[:, None]
+        ld += (voc - ld) * gain
+        bk *= 1 - gain
+        sf.write(lead, ld, sr, subtype="FLOAT")
+    if spans or residual:
+        sf.write(back, bk, sr, subtype="FLOAT")
+    return {"rescuedSec": round(float(g.sum()) / sr, 2), "residualBack": residual,
+            "spans": [[a / 20, min(b / 20, n / sr)] for a, b in spans]}
 
 
 def pitch_fix(cfg: dict, dry: Path, vocals: Path, back: Path, out: Path) -> dict:
@@ -204,15 +266,18 @@ def sections_of(mix: np.ndarray, downbeats: list[float]) -> list[dict]:
     return [{"startSec": round(edges[m["start"]], 3), "endSec": round(edges[m["start"] + m["bars"]], 3), "kind": m["kind"]} for m in merged]
 
 
-def mix_song(cover: Path, inst: Path, back: Path | None, out: Path) -> None:
+def mix_song(cover: Path, inst: Path, back: Path | None, out: Path, *, premixed=False) -> None:
     """她的声音 + 伴奏 + 和声 → mix.mp3（伴奏、和声要已经移好调）"""
     inputs = ["-i", str(cover), "-i", str(inst)]
-    graph = "[0:a]aresample=44100,loudnorm=I=-16:TP=-2:LRA=11,aformat=channel_layouts=stereo[v];[1:a]volume=0.6[b];"
+    graph = "[0:a]aresample=44100,loudnorm=I=-16:TP=-2:LRA=11,aformat=channel_layouts=stereo[v];"
+    graph += f"[1:a]volume={1 if premixed else 0.6}[b];"
+    tracks, count = "[v][b]", 2
     if back and back.exists():
         inputs += ["-i", str(back)]
-        graph += "[2:a]volume=0.4[h];[v][b][h]amix=inputs=3:duration=longest:normalize=0,alimiter=limit=0.95[m]"
-    else:
-        graph += "[v][b]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95[m]"
+        graph += "[2:a]volume=0.4[h];"
+        tracks, count = "[v][b][h]", 3
+    # alimiter 默认自动补到满幅，MP3 重建峰值可能再次过载。关掉补偿，留约 1.5 dB。
+    graph += f"{tracks}amix=inputs={count}:duration=longest:normalize=0,alimiter=limit=0.84:level=0:latency=1[m]"
     run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", graph, "-map", "[m]", "-c:a", "libmp3lame", "-q:a", "2", str(out)])
 
 
@@ -241,6 +306,50 @@ def mouth_of(vocal: np.ndarray) -> list[float]:
     return [round(float(v), 2) for v in np.clip(rms / top, 0, 1)]
 
 
+def resume_steps(work: Path, audio: Path, cfg: dict, key: int | None, max_sec: float):
+    """只复用同一音源、配方、调号下完整交付的步骤。中断或缺轨时从该步重算。"""
+    manifest = work / "resume.json"
+    with audio.open("rb") as f:
+        digest = hashlib.file_digest(f, "sha256")
+    digest.update(json.dumps([2, cfg, key, max_sec], sort_keys=True).encode())
+    signature = digest.hexdigest()
+    try:
+        saved = json.loads(manifest.read_text(encoding="utf-8"))
+        steps = saved["steps"] if saved["signature"] == signature and isinstance(saved["steps"], list) else []
+    except (OSError, ValueError, TypeError, KeyError):
+        steps = []
+    completed = []
+
+    def record():
+        tmp = manifest.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"signature": signature, "steps": completed}), encoding="utf-8")
+        tmp.replace(manifest)
+
+    def step(name: str, target: Path, fn, *extra: Path):
+        nonlocal steps
+        outputs = (target, *extra)
+        def stamp():
+            return [name, *[[p.stat().st_size, p.stat().st_mtime_ns] for p in outputs if p.is_file()]]
+
+        current = stamp()
+        if steps and len(current) == len(outputs) + 1 and steps[0] == current:
+            completed.append(steps.pop(0))
+            emit(step=name, state="cached")
+            return
+        steps = []
+        record()
+        emit(step=name, state="start")
+        t = time.time()
+        fn()
+        completed.append(stamp())
+        record()
+        times[name] = round(time.time() - t, 1)
+        emit(step=name, state="done", sec=times[name])
+
+    times = {}
+    return step, times
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True); ap.add_argument("--audio", required=True); ap.add_argument("--out", required=True)
@@ -253,18 +362,10 @@ def main() -> None:
             setattr(a, k, v)
     cfg = json.loads(Path(a.config).read_text(encoding="utf-8"))
     out = Path(a.out); work = out / "work"; work.mkdir(parents=True, exist_ok=True)
-    times: dict[str, float] = {}
-
-    def step(name: str, target: Path, fn) -> Path:
-        if target.exists():
-            emit(step=name, state="cached"); return target
-        emit(step=name, state="start")
-        t = time.time(); fn()
-        times[name] = round(time.time() - t, 1)
-        emit(step=name, state="done", sec=times[name]); return target
+    step, times = resume_steps(work, Path(a.audio), cfg, a.key, a.max_sec)
 
     mix_path = work / "mix.wav"
-    step("load", mix_path, lambda: run(["ffmpeg", "-v", "error", "-y", "-i", a.audio, "-t", str(a.max_sec), "-ac", "2", "-ar", str(SR), str(mix_path)]))
+    step("load", mix_path, lambda: run(["ffmpeg", "-v", "error", "-y", "-i", a.audio, "-t", str(a.max_sec), "-ac", "2", "-ar", str(SR), "-c:a", "pcm_f32le", str(mix_path)]))
 
     voc_path = work / "vocals.wav"
     step("separate", voc_path, lambda: shutil.copy(pick(msst(cfg, cfg["separator"], mix_path, work / "sep"), "vocals"), voc_path))
@@ -274,18 +375,22 @@ def main() -> None:
 
     lead_path, back_path = work / "lead.wav", work / "back.wav"
     if cfg.get("karaoke"):
+        rescued_path = work / "rescue.json"
         def karaoke() -> None:
             done = msst(cfg, cfg["karaoke"], voc_path, work / "kar")
-            shutil.copy(pick(done, "instrumental", "other"), back_path)
             shutil.copy(pick(done, "vocals"), lead_path)
-        step("karaoke", lead_path, karaoke)
-        rescued_path = work / "rescue.json"
-        if not rescued_path.exists():
+            backing = next((p for p in done.rglob("*.wav") if p.stem.lower() in ("instrumental", "other")), None)
+            if backing:
+                shutil.copy(backing, back_path)
+            else:
+                back_path.unlink(missing_ok=True)
             rescued_path.write_text(json.dumps(rescue_lead(voc_path, lead_path, back_path)))
+        step("karaoke", lead_path, karaoke, back_path, rescued_path)
         rescued = json.loads(rescued_path.read_text())
         emit(step="rescue", state="done", sec=rescued["rescuedSec"])
     else:
         rescued = {}
+        back_path.unlink(missing_ok=True)
         shutil.copy(voc_path, lead_path)
 
     dry_path = work / "dry.wav"
@@ -320,20 +425,28 @@ def main() -> None:
     plan_path, fixed = work / "pitch.npy", {}
     if back_path.exists() and cfg.get("pitchFix", True):
         try:
-            step("pitch", plan_path, lambda: fixed.update(pitch_fix(cfg, dry_path, voc_path, back_path, plan_path)))
+            report = work / "pitch.json"
+            def measure_pitch():
+                report.write_text(json.dumps(pitch_fix(cfg, dry_path, voc_path, back_path, plan_path)))
+            step("pitch", plan_path, measure_pitch, work / "raw.npy", report)
+            fixed = json.loads(report.read_text())
         except RuntimeError as err:  # 修音高出错就按测到的音高唱，不能让整首歌学不成
             plan_path.unlink(missing_ok=True)
+            (work / "raw.npy").unlink(missing_ok=True)
             fixed = {"error": str(err)[-300:]}
             emit(step="pitch", state="skipped", reason=fixed["error"])
         if fixed and "error" not in fixed:
             emit(step="pitch", state="report", **fixed)
+    else:
+        plan_path.unlink(missing_ok=True)
+        (work / "raw.npy").unlink(missing_ok=True)
     # 定调放在修音高后面：用修好的音高算她每个调要唱的音；没有就自己测
     if a.key is not None:
         key, median, scores = a.key, 0.0, {}
     elif plan_path.exists():
         key, median, scores = choose_key(np.load(plan_path))
     else:
-        key, median, scores = choose_key(sung_f0(dry))
+        key, median, scores = choose_key(sung_f0(dry), hop_ms=20)
     emit(step="key", state="done", key=key, medianHz=round(median), score=scores.get(str(key)))
     # 学崩了就不往下做：报一句原因（插件原样交给她），非 0 退出，不写 song.json
     import quality
@@ -349,14 +462,17 @@ def main() -> None:
     mix, _ = sf.read(mix_path, dtype="float32"); voc, _ = sf.read(voc_path, dtype="float32")
     n = min(len(mix), len(voc))
     inst_path = work / "inst.wav"
-    sf.write(inst_path, mix[:n] - voc[:n], SR, subtype="PCM_16")
+    sf.write(inst_path, mix[:n] - voc[:n], SR, subtype="FLOAT")
     # 移调之前把修音页要的存下来（伴奏、和声都是原调的）
     if cfg.get("keepEdit", True):
         keep_edit(work, out, key, scores)
     if backing_shift(key):
         shift_backing(inst_path, backing_shift(key))
         if back_path.exists():
-            shift_backing(back_path, backing_shift(key))
+            # 原调和声是拆分缓存的一部分，混音失败后重试也不能再次移调。
+            shifted = work / "back-shifted.wav"
+            shift_backing(back_path, backing_shift(key), shifted)
+            back_path = shifted
     t = time.time()
     mono = mix[:n].mean(1)
     rhythm = beats_of((mix[:n] - voc[:n]).mean(1))

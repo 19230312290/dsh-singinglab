@@ -86,7 +86,7 @@ export function overview(doc: PitchDoc): string {
   return [
     `《${song.title}》${song.artist ? ` ${song.artist}` : ''} · ${clock(song.durationSec)} · 歌库 id：${song.id}`,
     `调：现在${keyText(state.key)}（学的时候自动选的是${keyText(state.autoKey)}）。她唱着不哑的音域是 ${noteName(HER_LOW)}–${noteName(HER_HIGH)}，「沙」是她唱那些音时沙哑的比例（大肥鱼默认声音实测；10% 以下听着干净，30% 以上明显哑，高过 E5 会破）。音名都是她实际唱的音（算上了移调）。`,
-    `整首：唱 ${all.low !== null ? `${noteName(all.low)}–${noteName(all.high!)}` : '—'}，平均沙 ${pct(all.hoarse)}，出音域的音 ${all.out.length} 个，自动修正改过 ${all.fixed.toFixed(1)} 秒（和声把音测低了一个八度的地方，升回去了），改过 ${all.edited.toFixed(1)} 秒，改动 ${state.ops.length} 步。`,
+    `整首：唱 ${all.low !== null ? `${noteName(all.low)}–${noteName(all.high!)}` : '—'}，平均沙 ${pct(all.hoarse)}，出音域的音 ${all.out.length} 个，自动修正八度 ${all.fixed.toFixed(1)} 秒，改过 ${all.edited.toFixed(1)} 秒，改动 ${state.ops.length} 步。`,
     '',
     ...rows,
     '',
