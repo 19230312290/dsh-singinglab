@@ -7,6 +7,7 @@
 import React, { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { api } from './api';
 import { getEngine } from './engine';
+import { matchesSong } from '../search';
 import { Icon } from './icons';
 import { SceneView } from './SceneView';
 import type { SceneSpec } from './scene';
@@ -201,7 +202,7 @@ function Playlist({ open, side, onClose }: { open: boolean; side: 'left' | 'righ
   const listRef = useRef<HTMLDivElement>(null);
   const byId = useMemo(() => new Map(s.songs.map((x) => [x.id, x])), [s.songs]);
   const rows = useMemo(() => {
-    if (q) return s.songs.filter((x) => `${x.title} ${x.artist} ${x.who}`.toLowerCase().includes(q));
+    if (q) return s.songs.filter((x) => matchesSong(x, q));
     const ids = s.queue.length ? s.queue : s.songs.map((x) => x.id);
     return ids.map((id) => byId.get(id)).filter((x): x is NonNullable<typeof x> => !!x);
   }, [q, s.queue, s.songs, byId]);
@@ -221,7 +222,7 @@ function Playlist({ open, side, onClose }: { open: boolean; side: 'left' | 'righ
   };
 
   return (
-    <aside className={`sl-drawer sl-drawer-${side} ${open ? 'is-open' : ''}`} aria-hidden={!open}>
+    <aside className={`sl-drawer sl-drawer-${side} ${open ? 'is-open' : ''}`} aria-hidden={!open} ref={(el) => { el?.toggleAttribute('inert', !open); }}>
       <div className="sl-drawer-head">
         <div className="sl-drawer-title">{q ? `找到 ${rows.length} 首` : `播放列表 · ${rows.length} 首`}</div>
         <button className="sl-ctl sl-small" onClick={onClose} title="收起"><Icon name="close" size={18} /></button>
@@ -250,6 +251,7 @@ function Controls({ onList, listOpen, theme, onTheme }: { onList: () => void; li
   const engine = getEngine();
   const s = useSyncExternalStore(engine.subscribe, engine.getState);
   return (
+    <>
     <div className="sl-controls">
       <button className={`sl-ctl sl-small ${s.shuffle ? 'is-on' : ''}`} onClick={() => engine.toggleShuffle()} title="随机播放"><Icon name="shuffle" size={19} /></button>
       <button className="sl-ctl" onClick={() => engine.step(-1)} title="上一首"><Icon name="prev" /></button>
@@ -258,6 +260,8 @@ function Controls({ onList, listOpen, theme, onTheme }: { onList: () => void; li
       <button className={`sl-ctl sl-small ${s.repeat !== 'off' ? 'is-on' : ''}`} onClick={() => engine.cycleRepeat()} title={s.repeat === 'one' ? '单曲循环' : s.repeat === 'all' ? '列表循环' : '不循环'}>
         <Icon name={s.repeat === 'one' ? 'repeat1' : 'repeat'} size={19} />
       </button>
+    </div>
+    <div className="sl-controls sl-tools">
       <Volume />
       <button className="sl-ctl sl-small" onClick={onTheme} title={theme === 'auto' ? '主题：跟着系统' : theme === 'day' ? '主题：白天' : '主题：雨夜'}>
         <Icon name={theme === 'auto' ? 'auto' : theme === 'day' ? 'sun' : 'moon'} size={18} />
@@ -265,6 +269,7 @@ function Controls({ onList, listOpen, theme, onTheme }: { onList: () => void; li
       <button className={`sl-ctl sl-small ${listOpen ? 'is-on' : ''}`} onClick={onList} title="歌单"><Icon name="list" size={19} /></button>
       <button className="sl-ctl sl-small" onClick={() => s.current && engine.openEditor(s.current.id)} disabled={!s.current} title="修音：看她唱的音高，改音、移调"><Icon name="tune" size={19} /></button>
     </div>
+    </>
   );
 }
 

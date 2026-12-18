@@ -25,6 +25,7 @@ interface StudioState {
   models: Array<{ id: string; step: string; name: string; note: string; license: string; installed: boolean; bytes: number; downloading?: { done: number; total: number }; error?: string }>;
   voices: Array<{ id: string; name: string; index?: string }>;
   voice: string | null;
+  voiceFocus: boolean;
   mirror: boolean;
 }
 
@@ -124,6 +125,14 @@ export function StudioPanel({ open, onClose }: { open: boolean; onClose: () => v
                   ))}
                 </div>
               ) : <div className="sl-studio-sub">学歌要一个 RVC 声音模型（.pth，最好带上同名的 .index）。</div>}
+              {s.mode === 'recipe' ? <>
+                <label className="sl-focus">
+                  <input type="checkbox" checked={s.voiceFocus} onChange={(e) => {
+                    void post('settings', { voiceFocus: e.target.checked }).then(load).catch(() => setMsg('保存音色设置失败'));
+                  }} /> 新歌突出她的音色
+                </label>
+                <div className="sl-studio-sub">关闭原唱和声，有 .index 时加强目标音色检索。旧歌可在修音页单独切换。</div>
+              </> : null}
               <label className="sl-drop" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); void upload(e.dataTransfer.files); }}>
                 <input type="file" multiple accept=".pth,.index" onChange={(e) => void upload(e.target.files)} />
                 把 .pth（和 .index）拖到这里，或者点这里选文件

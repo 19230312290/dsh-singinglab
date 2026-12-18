@@ -8,9 +8,10 @@
  */
 
 import { spawn } from 'node:child_process';
-import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { constants, setPriority } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { Library, validId } from './library';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { Bili } from './bili';
@@ -220,15 +221,30 @@ export class Learner {
   private async work(job: Job): Promise<void> {
     const lack = await this.options.check();
     if (lack) throw new Error(lack);
-    const final = join(this.options.songsDir, job.id);
-    const learned = existsSync(join(final, 'song.json')) && existsSync(join(final, 'mix.mp3'));
+    if (!validId(job.id) || !/^BV[0-9A-Za-z]{10}-p[1-9]\d*$/.test(job.id)) throw new Error('视频编号或分 P 无效');
+    const library = new Library([this.options.songsDir]);
+    const previous = await library.audioPath(job.id);
+    const learned = !!previous;
+    const final = previous ? dirname(previous) : join(this.options.songsDir, job.id);
+    if (lstatSync(final, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('歌曲目录不能是链接');
+    if (!learned && existsSync(join(final, 'song.json'))) throw new Error('已有同名目录，请确认成品名为 mix.mp3 或只保留一个 MP3');
     if (learned && !job.relearn) return; // 已经学会了
     // 重学：先学到旁边的 .relearn-<id>（歌库不列点开头的目录），学成了再换掉旧的；没学成旧的还在
-    const out = learned ? join(this.options.songsDir, `.relearn-${job.id}`) : final;
-    if (learned) rmSync(out, { recursive: true, force: true });
+    const out = learned ? mkdtempSync(join(this.options.songsDir, `.relearn-${job.id}-`)) : final;
+    try {
+      await this.learnInto(job, out);
+      if (!previous) return;
+      if (await library.audioPath(job.id) !== previous) throw new Error('重学期间歌曲位置变了，旧歌已保留');
+      this.replaceSong(out, previous);
+    } finally {
+      if (learned) rmSync(out, { recursive: true, force: true });
+    }
+  }
+
+  private async learnInto(job: Job, out: string): Promise<void> {
     const info = await this.bili.info(job.bvid);
     if (!info) throw new Error('B 站上找不到这个视频（可能删了或者要登录才能看）');
-    const part = info.parts.find((p) => p.page === job.page) ?? info.parts[0];
+    const part = info.parts.find((p) => p.page === job.page);
     if (!part) throw new Error('这个视频没有可以播放的分 P');
     this.patch(job, { who: info.up, cover: info.cover });
     const maxSec = this.options.maxSec();
@@ -250,18 +266,32 @@ export class Learner {
     if (plan.remote) await this.prepareRemote(job, out, audio, meta, plan, maxSec);
     else {
       await this.runPrepare(job, plan.python, [this.options.script, '--config', plan.config, '--audio', audio, '--out', out,
-        '--title', meta.title, '--artist', meta.artist, '--source', meta.source, '--who', meta.who, '--max-sec', String(maxSec),
+        '--title', meta.title, '--artist', meta.artist, '--source', meta.source, `--source-title=${info.title}`, '--who', meta.who, '--max-sec', String(maxSec),
         ...(plan.key !== null ? ['--key', String(plan.key)] : [])], plan.env);
     }
     rmSync(audio, { force: true });
     if (!existsSync(join(out, 'song.json')) || !existsSync(join(out, 'mix.mp3'))) throw new Error('学完了却没有生成歌曲文件');
-    if (out !== final) {
+  }
+
+  private replaceSong(out: string, previous: string): void {
+    const final = dirname(previous);
+    if (basename(previous) !== 'mix.mp3') renameSync(join(out, 'mix.mp3'), join(out, basename(previous)));
+    // 只替换这次生成的文件。Windows 正在播放的 MP3 可能被占用，失败时退回旧版本。
+    const backup = mkdtempSync(join(this.options.songsDir, '.previous-'));
+    const installed: string[] = [];
+    try {
       for (const name of readdirSync(out)) {
-        rmSync(join(final, name), { recursive: true, force: true });
-        renameSync(join(out, name), join(final, name));
+        const target = join(final, name);
+        if (existsSync(target)) renameSync(target, join(backup, name));
+        renameSync(join(out, name), target);
+        installed.push(name);
       }
-      rmSync(out, { recursive: true, force: true });
+    } catch (err) {
+      for (const name of installed.reverse()) renameSync(join(final, name), join(out, name));
+      for (const name of readdirSync(backup)) renameSync(join(backup, name), join(final, name));
+      throw err;
     }
+    rmSync(backup, { recursive: true, force: true });
   }
 
   /** 传音频过去，在那台机器上跑 prepare.py（那台机器的 sing.json 旁边要有同一套 prepare.py），把歌曲包取回来 */

@@ -68,13 +68,21 @@ export function App() {
   useEffect(() => { if (studioAsk) setStudioOpen(true); }, [studioAsk]);
   const spec = useScene(theme);
 
-  useEffect(() => { void engine.refresh(); engine.startJobs(); }, [engine]);
+  useEffect(() => { engine.startJobs(); }, [engine]);
+  useEffect(() => {
+    if (view !== 'library') return;
+    const refresh = () => { void engine.refresh(); };
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, [engine, view]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return;
       if (!document.querySelector('.sl-root') || document.querySelector('.sl-editor')) return;
+      if (e.code === 'Space' && el?.closest('button')) return;
       if (e.code === 'Space') { e.preventDefault(); engine.toggle(); }
       else if (e.code === 'ArrowRight' && view === 'now') engine.seek(engine.time + 5);
       else if (e.code === 'ArrowLeft' && view === 'now') engine.seek(engine.time - 5);
@@ -90,10 +98,10 @@ export function App() {
     <div className={`sl-root sl-view-${view} sl-theme-${theme}`}>
       <div className="sl-libbg" aria-hidden style={bg ? { backgroundImage: `url(${bg})` } : undefined} />
       <div className="sl-views">
-        <div className="sl-pane sl-pane-lib" aria-hidden={view !== 'library'}>
+        <div className="sl-pane sl-pane-lib" aria-hidden={view !== 'library'} ref={(el) => { el?.toggleAttribute('inert', view !== 'library'); }}>
           <Library onOpenNow={() => setView('now')} heroImage={spec ? api.assetUrl(spec.image) : null} />
         </div>
-        <div className="sl-pane sl-pane-now" aria-hidden={view !== 'now'}>
+        <div className="sl-pane sl-pane-now" aria-hidden={view !== 'now'} ref={(el) => { el?.toggleAttribute('inert', view !== 'now'); }}>
           <NowPlaying spec={spec} onBack={() => setView('library')} theme={pref} onTheme={cycleTheme} />
         </div>
       </div>

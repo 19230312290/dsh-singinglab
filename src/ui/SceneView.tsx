@@ -73,6 +73,11 @@ export function SceneView({ spec, song }: Props) {
 
   const img = p ? { left: p.left, top: p.top, width: spec.width * p.scale, height: spec.height * p.scale } : null;
   const glass = p ? toPx(spec.glass, spec, p) : null;
+  // 窄屏裁掉窗户时，把歌词留在可见区域，给场景视差留边。
+  if (glass && size.w > 0) {
+    glass.width = Math.min(glass.width, Math.max(1, size.w - 56));
+    glass.left = Math.max(28, Math.min(glass.left, size.w - glass.width - 28));
+  }
   const beam = p && spec.beam ? { ...toPx(spec.beam, spec, p), angle: spec.beam.angle } : null;
 
   return (

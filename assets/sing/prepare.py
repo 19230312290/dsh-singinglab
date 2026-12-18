@@ -12,6 +12,7 @@
 """
 
 import argparse
+import voice_focus
 import hashlib
 import json
 import math
@@ -156,7 +157,7 @@ def rvc(cfg: dict, source: Path, out: Path, key: int, plan: Path | None) -> None
     out.unlink(missing_ok=True)  # Applio 某些失败路径只打印报错，避免拿旧歌声继续混音
     run([cfg["rvcPython"], str(Path(__file__).with_name("rvc_convert.py")), "--applio", cfg["applioDir"], "--model", cfg["rvcModel"], "--index", cfg.get("rvcIndex", ""),
          "--input", str(source), "--output", str(out), "--key", str(key), "--index-rate", str(cfg.get("indexRate", 0.3)), "--protect", str(cfg.get("protect", 0.33)),
-         *(["--f0-npy", str(plan)] if plan else [])])
+         *(["--voice-focus"] if cfg.get("voiceFocus") else []), *(["--f0-npy", str(plan)] if plan else [])])
     if not out.is_file() or not sf.info(out).frames:
         raise RuntimeError("换声没有生成有效音频，请检查声音模型和可用显存")
 
@@ -281,7 +282,7 @@ def mix_song(cover: Path, inst: Path, back: Path | None, out: Path, *, premixed=
     run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", graph, "-map", "[m]", "-c:a", "libmp3lame", "-q:a", "2", str(out)])
 
 
-def keep_edit(work: Path, out: Path, key: int, scores: dict) -> None:
+def keep_edit(work: Path, out: Path, key: int, scores: dict, focus=False) -> None:
     """修音页要用的：学歌每一步的分轨（原曲、伴奏、人声、主唱、和声、干声，看频谱、对比着听）、没移调的伴奏、测到的和修过的音高。干声无损（重新转她的声音用）"""
     edit = out / "edit"; edit.mkdir(parents=True, exist_ok=True)
     mp3 = lambda src, dst: run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-c:a", "libmp3lame", "-q:a", "2", str(dst)])
@@ -296,7 +297,7 @@ def keep_edit(work: Path, out: Path, key: int, scores: dict) -> None:
     for name in ("raw.npy", "pitch.npy"):
         if (work / name).exists():
             shutil.copy(work / name, edit / ("plan.npy" if name == "pitch.npy" else name))
-    (edit / "edit.json").write_text(json.dumps({"format": 1, "autoKey": key, "key": key, "keyScores": scores, "ops": []}, ensure_ascii=False), encoding="utf-8")
+    (edit / "edit.json").write_text(json.dumps({"format": 1, "autoKey": key, "key": key, "keyScores": scores, "ops": [], "voiceFocus": focus}, ensure_ascii=False), encoding="utf-8")
 
 
 def mouth_of(vocal: np.ndarray) -> list[float]:
@@ -355,12 +356,13 @@ def main() -> None:
     ap.add_argument("--config", required=True); ap.add_argument("--audio", required=True); ap.add_argument("--out", required=True)
     ap.add_argument("--title", default=""); ap.add_argument("--artist", default=""); ap.add_argument("--source", default=""); ap.add_argument("--who", default="")
     ap.add_argument("--max-sec", type=float, default=360); ap.add_argument("--key", type=int)
+    ap.add_argument("--source-title", default="")
     ap.add_argument("--meta", help="JSON 文件：title、artist、source、who（远程学歌用，避开命令行转义）")
     a = ap.parse_args()
     if a.meta:
         for k, v in json.loads(Path(a.meta).read_text(encoding="utf-8")).items():
             setattr(a, k, v)
-    cfg = json.loads(Path(a.config).read_text(encoding="utf-8"))
+    cfg = voice_focus.options(json.loads(Path(a.config).read_text(encoding="utf-8-sig")))
     out = Path(a.out); work = out / "work"; work.mkdir(parents=True, exist_ok=True)
     step, times = resume_steps(work, Path(a.audio), cfg, a.key, a.max_sec)
 
@@ -465,10 +467,12 @@ def main() -> None:
     sf.write(inst_path, mix[:n] - voc[:n], SR, subtype="FLOAT")
     # 移调之前把修音页要的存下来（伴奏、和声都是原调的）
     if cfg.get("keepEdit", True):
-        keep_edit(work, out, key, scores)
+        keep_edit(work, out, key, scores, cfg["voiceFocus"])
+    if cfg["voiceFocus"]:
+        back_path = None
     if backing_shift(key):
         shift_backing(inst_path, backing_shift(key))
-        if back_path.exists():
+        if back_path and back_path.exists():
             # 原调和声是拆分缓存的一部分，混音失败后重试也不能再次移调。
             shifted = work / "back-shifted.wav"
             shift_backing(back_path, backing_shift(key), shifted)
@@ -486,6 +490,7 @@ def main() -> None:
 
     song = {"format": 1, "title": a.title, "artist": a.artist, "source": a.source, "who": a.who, "durationSec": round(n / SR, 2), "keyShift": key, "keyScores": scores, "quality": checked, "leadRescue": rescued, "pitchFix": fixed, "model": Path(cfg["rvcModel"]).stem,
             **rhythm, "sections": sections, "lyrics": lines, "lyricsFrom": found, "mouthHz": MOUTH_HZ, "mouth": mouth, "singingScore": gate["score"], "timings": times}
+    song.update(sourceTitle=a.source_title, voiceFocus=cfg["voiceFocus"], indexRate=cfg["indexRate"], voice=cfg.get("voice", ""))
     (out / "song.json").write_text(json.dumps(song, ensure_ascii=False), encoding="utf-8")
     if not cfg.get("keepWork"):
         shutil.rmtree(work, ignore_errors=True)

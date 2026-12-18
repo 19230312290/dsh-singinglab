@@ -88,6 +88,7 @@ class Engine {
         this.lastCommand = Math.max(this.lastCommand, c.id);
       }
       if (this.lastCommand < 0) this.lastCommand = 0;
+      for (const j of jobs) if (j.state === 'queued' || j.state === 'running') this.seenDone.delete(j.id);
       const fresh = jobs.filter((j) => j.state === 'done' && !this.seenDone.has(j.id));
       const failed = jobs.filter((j) => j.state === 'failed' && !this.seenDone.has(j.id));
       for (const j of [...fresh, ...failed]) this.seenDone.add(j.id);

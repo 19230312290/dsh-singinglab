@@ -15,6 +15,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { matchesSong } from './search';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { guessTitle, parseVideoRef } from './bili';
 import type { Job } from './learner';
@@ -149,7 +150,7 @@ export function apply(ctx: AgentContext): void {
     async execute(args: { query?: string }) {
       const { library, bili } = await rt();
       const q = String(args.query ?? '').trim();
-      const mine = (await library.list()).filter((s) => `${s.title} ${s.artist}`.toLowerCase().includes(q.toLowerCase().split(/\s+/)[0] ?? '')).slice(0, 5);
+      const mine = (await library.list()).filter((s) => matchesSong(s, q)).slice(0, 5);
       const ref = parseVideoRef(q);
       const hits = ref ? await bili.info(ref.bvid).then((i) => (i ? [{ bvid: i.bvid, title: i.title, up: i.up, durationSec: i.durationSec, views: 0, cover: i.cover }] : [])) : (await bili.search(q)) ?? [];
       return [
@@ -193,7 +194,7 @@ export function apply(ctx: AgentContext): void {
       const { library } = await rt();
       const want = String(args.song ?? '').trim();
       const songs = await library.list();
-      const hit = songs.find((s) => s.id === want) ?? songs.find((s) => s.title === want) ?? songs.find((s) => s.title.includes(want) || want.includes(s.title));
+      const hit = songs.find((s) => s.id === want) ?? songs.find((s) => s.title === want) ?? songs.find((s) => matchesSong(s, want));
       if (!hit) return `歌库里没有「${want}」。可以先用 singinglab_search 找、singinglab_learn 学。`;
       pushCommand({ type: 'play', songId: hit.id });
       return `在放《${hit.title}》。`;
@@ -205,7 +206,7 @@ export function apply(ctx: AgentContext): void {
     const { library } = await rt();
     const w = want.trim();
     const songs = await library.list();
-    return songs.find((s) => s.id === w) ?? songs.find((s) => s.title === w) ?? songs.find((s) => s.title.includes(w) || w.includes(s.title)) ?? null;
+    return songs.find((s) => s.id === w) ?? songs.find((s) => s.title === w) ?? songs.find((s) => matchesSong(s, w)) ?? null;
   };
   const pitch = async (want: string) => {
     await runtime.ready;

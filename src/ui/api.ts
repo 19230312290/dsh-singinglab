@@ -15,7 +15,7 @@ export type Stem = 'orig' | 'inst' | 'vocals' | 'lead' | 'back' | 'dry';
 export interface EditData {
   id: string; title: string; artist: string; durationSec: number; frames: number;
   raw: string; plan: string | null;
-  state: { autoKey: number; key: number; ops: import('../editor').EditOp[] };
+  state: { autoKey: number; key: number; voiceFocus: boolean; ops: import('../editor').EditOp[] };
   lyrics: import('../library').LyricLine[];
   layers: Stem[];
   /** 这次打开后保存过：歌库里的版本换了，试听要绕过缓存 */
@@ -52,9 +52,9 @@ export const api = {
     return body as EditData;
   },
   editSpecUrl: (id: string, layer: string) => `${BASE}/edit-spec?id=${encodeURIComponent(id)}&layer=${layer}`,
-  editAudioUrl: (id: string, name: Stem | 'accomp' | 'phrase', key: number) => `${BASE}/edit-audio?id=${encodeURIComponent(id)}&name=${name}&key=${key}`,
-  editPhrase: (id: string, start: number, end: number, f0: string, key: number) => post<{ start: number; end: number; renderSec: number }>('edit-phrase', { id, start, end, f0, key }),
-  editSave: (id: string, f0: string, key: number, ops: import('../editor').EditOp[]) => post<{ sec: number; editedAt: number }>('edit-save', { id, f0, key, ops }),
+  editAudioUrl: (id: string, name: Stem | 'accomp' | 'phrase', key: number, voiceFocus = false) => `${BASE}/edit-audio?id=${encodeURIComponent(id)}&name=${name}&key=${key}&focus=${voiceFocus ? 1 : 0}`,
+  editPhrase: (id: string, start: number, end: number, f0: string, key: number, voiceFocus: boolean) => post<{ start: number; end: number; renderSec: number }>('edit-phrase', { id, start, end, f0, key, voiceFocus }),
+  editSave: (id: string, f0: string, key: number, ops: import('../editor').EditOp[], voiceFocus: boolean) => post<{ sec: number; editedAt: number }>('edit-save', { id, f0, key, ops, voiceFocus }),
   jobs: (after = 0) => get<{ jobs: Job[]; missing: string | null; commands: Array<{ id: number; type: 'play' | 'edited'; songId: string }> }>(`jobs?after=${after}`),
   cancel: (id: string) => post<{ ok: boolean }>('cancel', { id }),
   imgUrl: (u: string) => `${BASE}/img?u=${encodeURIComponent(u)}`,

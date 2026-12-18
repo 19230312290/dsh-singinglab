@@ -20,6 +20,7 @@ export interface StudioSettings {
   remote: string;
   recipe: RecipeChoice;
   voice: string | null;
+  voiceFocus: boolean;
   /** 我们自己的模型镜像（ModelScope 上），空 = 用目录里写的 */
   mirror: string;
 }
@@ -115,7 +116,7 @@ export class Studio {
     const { config, key } = await buildConfig(this.catalog, recipe.use, this.shelf, this.setup, voice);
     await mkdir(out, { recursive: true });
     const file = join(out, 'recipe.json');
-    await writeFile(file, JSON.stringify({ recipe: recipe.id, voice: voice?.name, ...config }, null, 2));
+    await writeFile(file, JSON.stringify({ recipe: recipe.id, voice: voice?.name, voiceFocus: s.voiceFocus, ...config }, null, 2));
     return { python: this.setup.python, config: file, key, remote: '', recipe: recipe.id, env: this.env(true) };
   }
 
@@ -133,6 +134,7 @@ export class Studio {
       recipes: this.catalog.recipes,
       steps: this.catalog.steps,
       models: this.catalog.models.map((m) => ({ ...m, files: undefined, msst: undefined, place: undefined, ...models.find((x) => x.id === m.id) })),
+      voiceFocus: this.settings().voiceFocus,
       voices: await this.voices.list(),
       voice: (await this.voices.get(this.settings().voice))?.id ?? null,
       mirror: !!this.mirror,

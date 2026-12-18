@@ -1,10 +1,12 @@
 /**
  * 歌库：一个或几个目录，每首歌一个子目录，里面有 song.json 和 mix.mp3（学歌程序 prepare.py 的产物）。
- * 只读。目录名就是歌的 id（例如 BV1P94y147eV-p1），几个目录里重名的以先列的为准。
+ * 界面使用安全的歌曲 id，磁盘目录和成品 MP3 可以改名。
  */
 
-import { readdir, readFile, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { readdir, readFile, lstat } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { parseVideoRef } from './bili';
 
 export interface LyricLine {
   start: number;
@@ -28,6 +30,8 @@ export interface SongSummary {
   hasLyrics: boolean;
   keyShift: number;
   learnedAt: number;
+  alias?: string;
+  sourceTitle?: string;
 }
 
 /** 播放一首歌时页面要的全部数据 */
@@ -52,6 +56,7 @@ function summarize(id: string, d: any, learnedAt: number): SongDetail {
     id,
     title: String(d.title ?? id),
     artist: String(d.artist ?? ''),
+    sourceTitle: String(d.sourceTitle ?? ''),
     who: String(d.who ?? ''),
     durationSec: Number(d.durationSec) || 0,
     bvid: bvidOf(id, source),
@@ -69,77 +74,102 @@ function summarize(id: string, d: any, learnedAt: number): SongDetail {
 
 const brief = (s: SongDetail): SongSummary => ({
   id: s.id, title: s.title, artist: s.artist, who: s.who, durationSec: s.durationSec,
-  bvid: s.bvid, hasLyrics: s.hasLyrics, keyShift: s.keyShift, learnedAt: s.learnedAt,
+  alias: s.alias, sourceTitle: s.sourceTitle, bvid: s.bvid, hasLyrics: s.hasLyrics, keyShift: s.keyShift, learnedAt: s.learnedAt,
 });
 
-export class Library {
-  private dirs: string[];
-  private cache = new Map<string, { mtime: number; song: SongDetail; dir: string }>();
+const hash = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 20);
 
-  constructor(dirs: string[]) {
-    this.dirs = dirs;
-  }
+async function audioIn(dir: string): Promise<string | null> {
+  const files = (await readdir(dir, { withFileTypes: true }).catch(() => []))
+    .filter((f) => f.isFile() && !f.name.startsWith('.') && /\.mp3$/i.test(f.name));
+  const audio = files.find((f) => f.name.toLowerCase() === 'mix.mp3') ?? (files.length === 1 ? files[0] : null);
+  return audio ? join(dir, audio.name) : null;
+}
+
+interface Entry {
+  dir: string;
+  audio: string;
+  stamp: string;
+  song: SongDetail;
+}
+
+export class Library {
+  private byId = new Map<string, Entry>();
+  private byDir = new Map<string, Entry>();
+  constructor(private dirs: string[]) {}
 
   setDirs(dirs: string[]): void {
     this.dirs = dirs;
-    this.cache.clear();
+    this.byId.clear();
+    this.byDir.clear();
   }
 
-  /** 歌所在的目录（找不到返回 null） */
-  private async locate(id: string): Promise<string | null> {
-    const hit = this.cache.get(id);
-    if (hit) return hit.dir;
-    for (const root of this.dirs) {
-      const dir = join(root, id);
-      if (await stat(join(dir, 'song.json')).then((s) => s.isFile(), () => false)) return dir;
-    }
-    return null;
-  }
-
-  private async load(id: string, dir: string): Promise<SongDetail | null> {
-    const file = join(dir, 'song.json');
-    const st = await stat(file).catch(() => null);
-    if (!st) return null;
-    const hit = this.cache.get(id);
-    if (hit && hit.mtime === st.mtimeMs) return hit.song;
+  private async read(dir: string): Promise<Entry | null> {
     try {
-      const song = summarize(id, JSON.parse(await readFile(file, 'utf8')), st.mtimeMs);
-      this.cache.set(id, { mtime: st.mtimeMs, song, dir });
-      return song;
+      const file = join(dir, 'song.json');
+      const st = await lstat(file);
+      if (!st.isFile()) return null;
+      const audio = await audioIn(dir);
+      if (!audio) return null;
+      const stamp = [st.ino, st.mtimeMs, st.size, audio].join(':');
+      const cached = this.byDir.get(dir);
+      if (cached?.stamp === stamp) return cached;
+      const data = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
+      const ref = parseVideoRef(String(data.source ?? ''));
+      const name = basename(dir);
+      const id = ref ? `${ref.bvid}-p${ref.page ?? 1}`
+        : validId(name) ? name : 'local-' + hash(String(st.ino || dir));
+      const song = summarize(id, data, st.mtimeMs);
+      song.alias = [name, basename(audio).slice(0, -4)].filter((s) => s !== id && s.toLowerCase() !== 'mix').join(' ');
+      return { dir, audio, stamp, song };
     } catch {
       return null;
     }
   }
 
   async list(): Promise<SongSummary[]> {
-    const seen = new Set<string>();
-    const out: SongSummary[] = [];
-    for (const root of this.dirs) {
-      const names = await readdir(root).catch(() => [] as string[]);
-      await Promise.all(names.map(async (name) => {
-        if (!validId(name) || seen.has(name)) return;
-        seen.add(name);
-        const song = await this.load(name, join(root, name));
-        if (song) out.push(brief(song));
-      }));
+    const dirs = this.dirs;
+    const byId = new Map<string, Entry>();
+    const byDir = new Map<string, Entry>();
+    for (const root of new Set(dirs)) {
+      const children = await readdir(root, { withFileTypes: true }).catch(() => []);
+      const entries = await Promise.all(children
+        .filter((f) => f.isDirectory() && !f.name.startsWith('.'))
+        .map((f) => this.read(join(root, f.name))));
+      // 同源副本不覆盖原目录；根目录按配置顺序优先。
+      const rank = (e: Entry) => Number(basename(e.dir) !== e.song.id);
+      for (const e of entries.filter((v): v is Entry => !!v).sort((a, b) => rank(a) - rank(b) || a.dir.localeCompare(b.dir))) {
+        if (byDir.has(e.dir)) continue;
+        byDir.set(e.dir, e);
+        const id = byId.has(e.song.id) ? 'copy-' + hash(e.dir) : e.song.id;
+        byId.set(id, e);
+      }
     }
-    return out.sort((a, b) => b.learnedAt - a.learnedAt);
+    if (dirs === this.dirs) {
+      this.byId = byId;
+      this.byDir = byDir;
+    }
+    return Array.from(byId, ([id, e]) => ({ ...brief(e.song), id })).sort((a, b) => b.learnedAt - a.learnedAt);
+  }
+
+  private async locate(id: string): Promise<Entry | null> {
+    if (!validId(id)) return null;
+    const hit = this.byId.get(id);
+    if (hit && (await lstat(hit.dir).catch(() => null))?.isDirectory() && await this.read(hit.dir) === hit) return hit;
+    await this.list();
+    return this.byId.get(id) ?? null;
   }
 
   async detail(id: string): Promise<SongDetail | null> {
-    const dir = await this.locate(id);
-    return dir ? this.load(id, dir) : null;
+    const e = await this.locate(id);
+    return e ? { ...e.song, id } : null;
   }
 
-  /** 歌所在的目录（修音页要读写里面的 edit/） */
   async dirOf(id: string): Promise<string | null> {
-    return this.locate(id);
+    return (await this.locate(id))?.dir ?? null;
   }
 
   async audioPath(id: string): Promise<string | null> {
-    const dir = await this.locate(id);
-    if (!dir) return null;
-    const file = join(dir, 'mix.mp3');
-    return (await stat(file).then((s) => s.isFile(), () => false)) ? file : null;
+    return (await this.locate(id))?.audio ?? null;
   }
 }

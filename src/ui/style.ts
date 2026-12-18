@@ -30,6 +30,7 @@ export const CSS = `
 .sl-pane { position: absolute; inset: 0; transition: transform .8s var(--ease), opacity .6s var(--ease); }
 .sl-view-library .sl-pane-now { transform: scale(1.03); opacity: 0; pointer-events: none; }
 .sl-view-now .sl-pane-lib { transform: scale(.98); opacity: 0; pointer-events: none; }
+.sl-pane[aria-hidden="true"] * { pointer-events: none !important; }
 
 /* ── 正在播放：场景 ── */
 .sl-now { position: absolute; inset: 0; overflow: hidden; }
@@ -108,7 +109,7 @@ export const CSS = `
   background: var(--glass); backdrop-filter: blur(22px) saturate(1.5); -webkit-backdrop-filter: blur(22px) saturate(1.5);
   box-shadow: 0 24px 60px -24px rgba(26, 72, 150, .5), inset 0 0 0 1px rgba(255,255,255,.75);
   transition: opacity .9s var(--ease), transform .9s var(--ease); }
-.sl-card-right { right: 3%; }
+.sl-card-right { right: clamp(146px, 15.5cqw, 166px); }
 .sl-card-left { left: 3%; }
 .sl-now.is-idle .sl-card { opacity: 0; transform: translateY(12px); pointer-events: none; }
 .sl-now.is-idle .sl-back { opacity: 0; pointer-events: none; }
@@ -142,7 +143,10 @@ export const CSS = `
 .sl-times { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 
 .sl-controls { display: flex; align-items: center; justify-content: space-between; margin-top: 4px; }
-.sl-ctl { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; color: var(--ink);
+.sl-tools { gap: 6px; padding-top: 6px; margin-top: 8px; border-top: 1px solid rgba(110,150,205,.23); }
+.sl-tools .sl-volume { flex: 1; min-width: 0; padding: 0 8px; }
+.sl-tools .sl-volume input { flex: 1; min-width: 28px; max-width: 140px; }
+.sl-ctl { flex: none; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; color: var(--ink);
   transition: transform .2s var(--ease), background .2s, color .2s; position: relative; }
 .sl-ctl:hover { background: rgba(30,52,102,.07); }
 .sl-ctl:active { transform: scale(.92); }
@@ -283,6 +287,8 @@ export const CSS = `
 .sl-dot.is-voice { background: #f0a040; }
 .sl-big { width: 100%; justify-content: center; height: 48px; font-size: 15px; margin-top: 12px; }
 .sl-studio-err { margin-top: 8px; font-size: 12.5px; color: #b4233a; }
+.sl-focus { display: flex; gap: 6px; align-items: center; margin-top: 14px; font-size: 14px; cursor: pointer; }
+.sl-focus input { accent-color: var(--sky); }
 .sl-studio-hint { margin-top: 10px; font-size: 12.5px; color: #9a5b00; background: rgba(255,226,170,.5); padding: 8px 10px; border-radius: 10px; }
 .sl-steps { margin-top: 12px; display: grid; gap: 6px; }
 .sl-step { position: relative; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: var(--ink-2); }
@@ -328,6 +334,11 @@ export const CSS = `
 
 /* 搜索的两页：她会唱的 / B 站上的 */
 .sl-tabs { display: flex; gap: 6px; margin: 2px 0 16px; }
+.sl-tabs button:first-child { flex: none; }
+.sl-tabs button:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sl-bili-bar span, .sl-bili-head .sl-lib-title { overflow-wrap: anywhere; }
+.sl-bili-bar .sl-btn { flex: none; }
+.sl-modal-card { max-height: calc(100% - 24px); overflow-y: auto; }
 .sl-tabs button { height: 36px; padding: 0 16px; border-radius: 99px; font-size: 14px; font-weight: 650; color: var(--ink-2);
   background: rgba(255,255,255,.5); box-shadow: inset 0 0 0 1px rgba(30,52,102,.08); }
 .sl-tabs button.is-on { background: var(--ink); color: #fff; box-shadow: none; }
@@ -411,8 +422,30 @@ export const CSS = `
 .sl-play-sm svg { width: 20px; height: 20px; }
 
 @container (max-width: 760px) {
-  .sl-card { left: 16px; right: 16px; width: auto; bottom: 16px; }
-  .sl-volume { display: none; }
+  .sl-card { left: 16px; right: auto; width: min(340px, calc(100% - 32px)); bottom: 16px; }
+  .sl-lib-tools { max-width: 100%; }
+  .sl-lib-tools .sl-search { order: -1; width: 100%; }
+}
+@container (max-width: 510px) {
+  .sl-hero { height: 206px; }
+  .sl-hero-kicker, .sl-hero-actions .sl-btn + .sl-btn { display: none; }
+  .sl-hero-sub { font-size: 12px; }
+  .sl-hero-title { font-size: 19px; }
+  .sl-hero-actions { margin-top: 12px; }
+  .sl-lib-head { gap: 8px; padding-block: 10px; }
+  .sl-lib-head > .sl-lib-title { display: none; }
+  .sl-lib-tools { width: 100%; gap: 6px; justify-content: space-between; }
+  .sl-studio-btn { padding-inline: 12px; }
+  .sl-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 12px; }
+  .sl-bili { padding-inline: 10px; }
+  .sl-hit-btn { font-size: 12px; padding-inline: 8px; gap: 3px; }
+  .sl-card { bottom: min(146px, 23%); }
+}
+@container (max-width: 360px) {
+  .sl-card { padding-inline: 10px; }
+  .sl-mini { gap: 6px; padding-inline: 10px; }
+  .sl-mini-cover { display: none; }
+  .sl-seg button { padding-inline: 7px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .sl-tt-disc, .sl-minidisc-spin, .sl-beam-rays { animation: none; }
