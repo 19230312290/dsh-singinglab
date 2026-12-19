@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""修干声的音高，给 RVC 用。只修一种错：几个人差一个八度一起唱时，RMVPE 会被拉到低八度，她就跟着唱低、听着哑。
-只升不降，每一帧最多比 RMVPE 原始测量高一个八度。单独成进程，用 RVC 环境的 Python（要用 Applio 的 RMVPE）。
+"""修干声的音高，给 RVC 用。先核对短暂的高八度尖峰，再修和声拉低的八度。
+保留原始测量给修音页。单独成进程，用 RVC 环境的 Python（要用 Applio 的 RMVPE）。
 
     python pitch_fix.py --applio <Applio 目录> --dry dry.wav --vocals vocals.wav --back back.wav --out plan.npy
 
@@ -35,9 +35,41 @@ st = lambda x: np.where(x > 0, 69 + 12 * np.log2(np.where(x > 0, x, 1) / 440), n
 
 def rmvpe_f0(applio: str, x: np.ndarray) -> np.ndarray:
     os.chdir(applio); sys.path.insert(0, applio)
+    import torch
     from rvc.lib.predictors.f0 import RMVPE  # noqa: E402
     s = np.quantile(np.abs(x), 0.999)
-    return RMVPE(device="cuda", sample_rate=16000, hop_size=160).get_f0(x / s if s > 0 else x, filter_radius=0.03)
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    return RMVPE(device=device, sample_rate=16000, hop_size=160).get_f0(x / s if s > 0 else x, filter_radius=0.03)
+
+
+def octave_spikes(dry: np.ndarray, raw: np.ndarray) -> np.ndarray:
+    """两侧音高稳定，且干声波形更符合低八度周期时，才修 10–60 ms 的高音尖峰。"""
+    fixed = raw.copy()
+    notes = st(raw)
+    for a in np.flatnonzero((np.diff(notes) >= 10) & (np.diff(notes) <= 14)) + 1:
+        if a < 5 or raw[a] < 675:
+            continue
+        for e in range(a + 1, min(a + 7, len(raw) - 4)):
+            if not 10 <= notes[e - 1] - notes[e] <= 14:
+                continue
+            sides = np.r_[notes[a - 5:a], notes[e:e + 5]]
+            if not np.isfinite(sides).all() or np.ptp(sides) > 1.5:
+                break
+            if not np.all(np.abs(notes[a:e] - np.median(sides) - 12) < 1.5):
+                break
+            # 仅取尖峰内部的波形。真实的快速高音在短周期上也应高度相关。
+            x = dry[a * 160 - 80:e * 160 - 80]
+            x = x - x.mean()
+            period = 16000 / np.median(raw[a:e])
+            def correlation(lag):
+                left, right = x[:-lag], x[lag:]
+                return np.dot(left, right) / max(np.linalg.norm(left) * np.linalg.norm(right), 1e-9)
+
+            low = correlation(round(2 * period))
+            if low > 0.65 and low - correlation(round(period)) > 0.35:
+                fixed[a:e] *= 0.5
+            break
+    return fixed
 
 
 def back_level(vocals: np.ndarray, back: np.ndarray, n: int) -> np.ndarray:
@@ -252,7 +284,8 @@ def main() -> None:
     ap.add_argument("--raw-out", default="")  # 也存下 RMVPE 原始测量（修音页拿它当「测到的」那条线）
     a = ap.parse_args()
     dry = librosa.load(a.dry, sr=16000, mono=True)[0].astype(np.float32)
-    raw = rmvpe_f0(a.applio, dry)
+    measured = rmvpe_f0(a.applio, dry)
+    raw = octave_spikes(dry, measured)
     n = len(raw)
     vocals = librosa.load(a.vocals, sr=16000, mono=True)[0]
     back_rel = back_level(vocals, librosa.load(a.back, sr=16000, mono=True)[0], n)
@@ -267,9 +300,10 @@ def main() -> None:
     plan, undone = edge_rule(blip, raw)
     np.save(a.out, plan)
     if a.raw_out:
-        np.save(a.raw_out, raw)
-    up = lambda x: round(float(np.sum((raw > 0) & (x > raw * 1.5))) / 100, 2)
-    print(json.dumps({"windowSec": up(win), "repeatSec": round(up(rep) - up(win), 2), "blips": blips, "undone": undone, "raisedSec": up(plan), "lowLeadSec": leadSec}), flush=True)
+        np.save(a.raw_out, measured)
+    up = lambda x: round(float(np.sum((measured > 0) & (x > measured * 1.5))) / 100, 2)
+    lowered = float(np.sum((plan > 0) & (plan < measured * 0.75))) / 100
+    print(json.dumps({"windowSec": up(win), "repeatSec": round(up(rep) - up(win), 2), "blips": blips, "undone": undone, "raisedSec": up(plan), "loweredSec": lowered, "lowLeadSec": leadSec}), flush=True)
 
 
 if __name__ == "__main__":

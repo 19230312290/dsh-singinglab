@@ -41,6 +41,11 @@ export function NowPlaying({ active, spec, onBack, theme, onTheme }: Props) {
   return (
     <div className={`sl-now ${idle ? 'is-idle' : ''} ${listOpen ? 'is-list' : ''}`}>
       <Backdrop key={id} song={song} spec={spec} active={active} settings={display} close={() => setDisplay(false)} />
+      {state.playing ? (
+        <button className="sl-quickpause" onClick={() => engine.toggle()} title="暂停" aria-label="暂停">
+          <Icon name="pause" size={18} />
+        </button>
+      ) : null}
       <button className="sl-back" onClick={onBack} title="回到歌库"><Icon name="down" /></button>
       {collapsed ? (
         <button className="sl-back sl-expand" onClick={() => setCollapsed(false)} title="展开播放器" aria-label="展开播放器">
