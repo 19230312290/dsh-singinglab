@@ -3,7 +3,7 @@
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { api } from './api';
 import { getEngine } from './engine';
-import { LearnPill, Toast } from './Learning';
+import { LearnPill } from './Learning';
 import { Library } from './Library';
 import { StudioPanel } from './Studio';
 import { Editor } from './Editor';
@@ -69,6 +69,11 @@ export function App() {
   const spec = useScene(theme);
 
   useEffect(() => { engine.startJobs(); }, [engine]);
+  // 面板挂载 = 人在「唱歌」页面；离开后由全局迷你播放条（shell.overlay）接手暂停键
+  useEffect(() => {
+    engine.setPanelOpen(true);
+    return () => engine.setPanelOpen(false);
+  }, [engine]);
   useEffect(() => {
     if (view !== 'library') return;
     const refresh = () => { void engine.refresh(); };
@@ -108,7 +113,6 @@ export function App() {
       <div className="sl-overlay">
         <LearnPill />
       </div>
-      <Toast />
       <StudioPanel open={studioOpen} onClose={() => setStudioOpen(false)} />
       {editing ? <Editor key={editing} id={editing} onClose={() => engine.openEditor(null)} /> : null}
     </div>

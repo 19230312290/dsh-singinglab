@@ -150,6 +150,17 @@ export const CSS = `
 .sl-back.sl-expand { left: auto; right: 18px; display: flex; gap: 6px; justify-content: center; border-radius: 40px; width: 78px; font-weight: 650; font-size: 13px; }
 .sl-now.is-idle .sl-expand, .sl-now.is-idle .sl-back:focus-visible { opacity: .56; pointer-events: auto; cursor: pointer; }
 .sl-now.is-idle .sl-card:has(:focus-visible) { opacity: 1; transform: none; pointer-events: auto; }
+/* 正在播放时右下角常驻的暂停键：卡片静置淡出、壁纸露出来以后也找得到 */
+.sl-quickpause { position: absolute; right: 18px; bottom: 18px; z-index: 3; width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center;
+  color: var(--ink); cursor: pointer; background: rgba(255,255,255,.62); backdrop-filter: blur(16px) saturate(1.4); -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  box-shadow: 0 10px 26px -14px rgba(20,60,140,.7), inset 0 0 0 1px rgba(255,255,255,.8);
+  opacity: .72; transition: opacity .35s var(--ease), background .2s, transform .2s var(--ease); }
+.sl-quickpause:hover { opacity: 1; background: rgba(255,255,255,.85); }
+.sl-quickpause:active { transform: scale(.92); }
+/* 鼠标已经在卡片上时卡片自己有暂停键，角落这颗就让开 */
+.sl-now:has(.sl-card:hover) .sl-quickpause { opacity: 0; pointer-events: none; }
+.sl-theme-night .sl-quickpause { background: rgba(16,24,54,.62); box-shadow: 0 10px 26px -14px rgba(0,0,0,.8), inset 0 0 0 1px rgba(160,200,255,.18); }
+.sl-theme-night .sl-quickpause:hover { background: rgba(26,38,76,.8); }
 .sl-card-meta { min-width: 0; flex: 1; }
 .sl-title { font-size: 17px; font-weight: 750; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sl-artist { margin-top: 2px; font-size: 12.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -258,13 +269,13 @@ export const CSS = `
 .sl-job-sub { font-size: 11.5px; color: var(--ink-2); margin-top: 1px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .sl-job.is-failed .sl-job-sub { color: #b4233a; }
 .sl-job-bar { height: 4px; margin-top: 5px; border-radius: 99px; background: rgba(30,52,102,.12); overflow: hidden; }
-.sl-toast { position: absolute; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 7; display: flex; align-items: center; gap: 10px;
+.sl-toast { position: absolute; left: 50%; top: var(--dsh-frame-overlay-top, 18px); transform: translateX(-50%); z-index: 7; pointer-events: auto; display: flex; align-items: center; gap: 10px;
   padding: 10px 12px 10px 16px; border-radius: 99px; font-size: 14px; font-weight: 600; color: #fff; max-width: min(620px, calc(100% - 32px));
   background: linear-gradient(145deg, rgba(74,155,255,.95), rgba(47,99,201,.95)); box-shadow: 0 18px 40px -16px rgba(30,80,180,.8);
   animation: sl-toast-in .5s var(--ease); }
 .sl-toast span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sl-toast-btn { flex: none; padding: 5px 12px; border-radius: 99px; background: rgba(255,255,255,.9) !important; color: #2f63c9 !important; font-size: 13px; font-weight: 700; }
-@keyframes sl-toast-in { from { opacity: 0; transform: translate(-50%, 10px); } to { opacity: 1; transform: translate(-50%, 0); } }
+@keyframes sl-toast-in { from { opacity: 0; transform: translate(-50%, -10px); } to { opacity: 1; transform: translate(-50%, 0); } }
 .sl-bili-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 4px 0 16px; padding: 12px 12px 12px 18px;
   border-radius: 20px; background: rgba(255,255,255,.6); box-shadow: inset 0 0 0 1px rgba(255,255,255,.8); font-size: 14px; color: var(--ink-2); }
 .sl-bili { margin: 0 0 26px; padding: 16px 18px 20px; border-radius: 24px; background: rgba(255,255,255,.5); box-shadow: inset 0 0 0 1px rgba(255,255,255,.8); }
@@ -461,6 +472,8 @@ export const CSS = `
 
 @container (max-width: 760px) {
   .sl-card { left: 16px; right: auto; width: min(340px, calc(100% - 32px)); bottom: 16px; }
+  /* 窄窗口里卡片会占到右下角，卡片在的时候让位；卡片淡出 / 收起后这颗暂停键还在 */
+  .sl-now:has(.sl-card):not(.is-idle) .sl-quickpause { opacity: 0; pointer-events: none; }
   .sl-now:has(.sl-card) .sl-scene .sl-glass { top: 58px !important; height: clamp(130px, calc(100% - 376px), 44%) !important; }
   .sl-glass .sl-nolyrics-title { font-size: clamp(17px, 6.8cqw, 26px); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .sl-lib-tools { max-width: 100%; }
@@ -489,8 +502,84 @@ export const CSS = `
   .sl-seg button { padding-inline: 7px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .sl-tt-disc, .sl-minidisc-spin, .sl-beam-rays { animation: none; }
+  .sl-tt-disc, .sl-minidisc-spin, .sl-beam-rays, .sl-dock, .sl-dock-mini, .sl-dock-mini-dot { animation: none; }
   .sl-line { transition-duration: 0s !important; }
+}
+
+/* ── 全局迷你播放条：不在「唱歌」页面（比如在对话里等学歌、学完自动放）时也能暂停 ──
+   它挂在 DSH 的 shell.overlay 上，不在 .sl-root 里，所以变量和按钮重置都自己带。
+   颜色优先跟 DSH 主题走，取不到时退回播放器的蓝白。
+   默认在右下角但要抬到输入框上方（bottom: 150px），不压底下的模式 / 模型控件；
+   按住六点把手可以拖，点 ∨ 收成小圆片；位置和收起状态存在 localStorage 里。 */
+.sl-dock, .sl-dock-mini {
+  --d-ink: var(--dsw-alias-label-primary, #1e3466);
+  --d-ink-2: var(--dsw-alias-label-secondary, rgba(30, 52, 102, .62));
+  --d-line: var(--dsw-alias-border-l1, rgba(30, 52, 102, .14));
+  --d-bg: var(--dsw-alias-bg-overlay, rgba(255, 255, 255, .86));
+  --d-sky: var(--dsw-alias-brand-primary, #3d8bff);
+  position: fixed; right: 18px; bottom: 150px; z-index: 30; pointer-events: auto;
+  color: var(--d-ink); background: var(--d-bg);
+  backdrop-filter: blur(22px) saturate(1.5); -webkit-backdrop-filter: blur(22px) saturate(1.5);
+  box-shadow: 0 18px 44px -18px rgba(20, 60, 140, .55), inset 0 0 0 1px var(--d-line);
+  -webkit-user-select: none; user-select: none;
+  corner-shape: round;
+  animation: sl-dock-in .35s cubic-bezier(.22, 1, .36, 1);
+}
+.sl-dock.is-pos, .sl-dock-mini.is-pos { right: auto; bottom: auto; }
+.sl-dock {
+  display: flex; align-items: center; gap: 6px;
+  width: min(372px, calc(100vw - 24px)); padding: 9px 10px 12px;
+  border-radius: 20px;
+  font-family: "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+}
+.sl-dock, .sl-dock * { box-sizing: border-box; }
+.sl-dock button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+.sl-dock button:focus-visible, .sl-dock-mini:focus-visible { outline: 2px solid var(--d-sky); outline-offset: 2px; }
+@keyframes sl-dock-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+.sl-dock-grip { flex: none; width: 16px; height: 34px; display: grid; place-items: center; border-radius: 8px; color: var(--d-ink-2);
+  cursor: grab; touch-action: none; }
+.sl-dock-grip:hover { background: color-mix(in srgb, currentColor 9%, transparent); color: var(--d-ink); }
+.sl-dock-grip:active { cursor: grabbing; }
+.sl-dock-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 9px; text-align: left; padding: 0 2px; border-radius: 12px; }
+.sl-dock-main:hover .sl-dock-title { color: var(--d-sky); }
+.sl-dock-cover { width: 40px; height: 40px; flex: none; border-radius: 12px; overflow: hidden; display: grid; place-items: center;
+  color: var(--d-sky); background: color-mix(in srgb, currentColor 9%, transparent);
+  box-shadow: 0 8px 18px -10px rgba(20, 60, 140, .6), inset 0 0 0 1px var(--d-line); }
+.sl-dock-cover img { width: 100%; height: 100%; object-fit: cover; display: block; -webkit-user-drag: none; }
+.sl-dock-text { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.sl-dock-title { font-size: 13.5px; font-weight: 650; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: color .2s; }
+.sl-dock-sub { font-size: 11.5px; color: var(--d-ink-2); line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sl-dock-ctls { flex: none; display: flex; align-items: center; gap: 1px; }
+.sl-dock-btn { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; color: var(--d-ink);
+  transition: background .2s, transform .2s var(--ease); }
+.sl-dock-btn:hover { background: color-mix(in srgb, currentColor 9%, transparent); }
+.sl-dock-btn:active { transform: scale(.92); }
+.sl-dock-play { width: 38px; height: 38px; color: #fff; background: linear-gradient(145deg, #4a9bff, #2f63c9);
+  box-shadow: 0 8px 18px -8px rgba(40, 100, 210, .75); }
+.sl-dock-play:hover { background: linear-gradient(145deg, #5aa7ff, #3770d6); }
+.sl-dock-open { display: inline-flex; align-items: center; gap: 3px; width: auto; height: 30px; padding: 0 8px; border-radius: 99px; font-size: 12px; font-weight: 600;
+  color: var(--d-ink-2); transition: background .2s, color .2s; }
+.sl-dock-open:hover { background: color-mix(in srgb, currentColor 9%, transparent); color: var(--d-ink); }
+.sl-dock-collapse { color: var(--d-ink-2); }
+.sl-dock-progress { position: absolute; left: 14px; right: 14px; bottom: 6px; height: 2px; border-radius: 99px; overflow: hidden;
+  background: color-mix(in srgb, currentColor 12%, transparent); pointer-events: none; }
+.sl-dock-progress i { display: block; height: 100%; width: var(--p, 0%); border-radius: 99px; background: linear-gradient(90deg, var(--d-sky), #79c6ff); transition: width .25s linear; }
+
+/* 收起后的小圆片：封面 + 播放时的一颗小亮点；能拖，点一下展开 */
+.sl-dock-mini, .sl-dock-mini * { box-sizing: border-box; }
+.sl-dock-mini { width: 48px; height: 48px; padding: 4px; border-radius: 50%; border: 0; cursor: grab; touch-action: none;
+  display: grid; place-items: center; -webkit-appearance: none; appearance: none; }
+.sl-dock-mini:active { cursor: grabbing; }
+.sl-dock-mini-cover { width: 100%; height: 100%; border-radius: 50%; box-shadow: none; }
+.sl-dock-mini-dot { position: absolute; right: 4px; bottom: 4px; width: 10px; height: 10px; border-radius: 50%; background: var(--d-sky);
+  box-shadow: 0 0 0 2px var(--d-bg); animation: sl-dock-pulse 1.6s ease-in-out infinite; }
+@keyframes sl-dock-pulse { 0%, 100% { transform: scale(.8); opacity: .72; } 50% { transform: scale(1.15); opacity: 1; } }
+@media (max-width: 480px) {
+  .sl-dock, .sl-dock-mini { right: 10px; }
+  .sl-dock-open span { display: none; }
+  .sl-dock { gap: 4px; }
+  .sl-dock-btn { width: 32px; height: 32px; }
+  .sl-dock-grip { width: 14px; }
 }
 
 /* 对话里唱歌工具的卡片：跟着 DSH 的字色走，只用透明度分层 */
