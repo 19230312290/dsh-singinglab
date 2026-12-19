@@ -45,6 +45,7 @@ import { Studio } from './studio';
 import { pushCommand, runtime, setStarted } from './runtime';
 import { compose } from './pitch';
 import { Library, validId } from './library';
+import { registerLyricsImport } from './lyricsImport';
 
 export const name = 'dsh-singinglab';
 export const inject = ['connection'];
@@ -72,11 +73,12 @@ export interface Settings {
   /** 用哪个声音（空 = 最新导入的那个） */
   voice: string | null;
   voiceFocus: boolean;
+  preciseSeparation: boolean;
   /** 模型镜像（我们在 ModelScope 上的），空 = 用目录里写的 */
   mirror: string;
 }
 
-const DEFAULTS: Settings = { libraries: [], python: '', config: '', remote: '', maxSec: 600, songsDir: '', recipe: { id: 'recommended' }, voice: null, voiceFocus: true, mirror: '' };
+const DEFAULTS: Settings = { libraries: [], python: '', config: '', remote: '', maxSec: 600, songsDir: '', recipe: { id: 'recommended' }, voice: null, voiceFocus: true, preciseSeparation: false, mirror: '' };
 
 const dataDir = join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'dsh-singinglab');
 /** lib/index.js 旁边的 ../assets */
@@ -101,6 +103,7 @@ function normalize(raw: any): Settings {
     songsDir: str(raw?.songsDir, DEFAULTS.songsDir),
     recipe: raw?.recipe && typeof raw.recipe.id === 'string' ? { id: raw.recipe.id, ...(raw.recipe.custom ? { custom: raw.recipe.custom } : {}) } : DEFAULTS.recipe,
     voiceFocus: raw?.voiceFocus !== false,
+    preciseSeparation: raw?.preciseSeparation === true,
     voice: typeof raw?.voice === 'string' && raw.voice ? raw.voice : null,
     mirror: str(raw?.mirror, DEFAULTS.mirror),
   };
@@ -184,12 +187,13 @@ export function apply(ctx: HostContext): void {
     }), `dsh-singinglab ${path}`);
   const idOf = (request: Request) => new URL(request.url).searchParams.get('id');
 
-  route('/api/dsh-singinglab/library', ['GET'], async () => json({ ok: true, songs: await library.list() }));
+  const lyrics = registerLyricsImport(route, dataDir, library);
+  route('/api/dsh-singinglab/library', ['GET'], async () => json({ ok: true, songs: await lyrics.list() }));
 
   route('/api/dsh-singinglab/song', ['GET'], async (request) => {
     const id = idOf(request);
     if (!validId(id)) return json({ ok: false, error: 'bad id' }, 400);
-    const song = await library.detail(id);
+    const song = await lyrics.detail(id);
     return song ? json({ ok: true, song }) : json({ ok: false, error: '歌库里没有这首' }, 404);
   });
 
@@ -223,7 +227,7 @@ export function apply(ctx: HostContext): void {
   runtime.pitch = {
     async open(id) {
       const { dir, edit } = await editable(id);
-      const [raw, plan, state, song] = await Promise.all([readNpy(join(edit, 'raw.npy')), readNpy(join(edit, 'plan.npy')), readEditState(dir), library.detail(id)]);
+      const [raw, plan, state, song] = await Promise.all([readNpy(join(edit, 'raw.npy')), readNpy(join(edit, 'plan.npy')), readEditState(dir), lyrics.detail(id)]);
       if (!raw || !song) throw new Error('这首的音高读不到');
       return { song, raw, plan, state };
     },
@@ -244,7 +248,7 @@ export function apply(ctx: HostContext): void {
     try {
       const { dir, edit, rt } = await editable(id);
       const info = await worker.call(rt, { cmd: 'info', dir: edit, cfg: rt.cfg });
-      const [raw, plan, state, song] = await Promise.all([readNpy(join(edit, 'raw.npy')), readNpy(join(edit, 'plan.npy')), readEditState(dir), library.detail(id!)]);
+      const [raw, plan, state, song] = await Promise.all([readNpy(join(edit, 'raw.npy')), readNpy(join(edit, 'plan.npy')), readEditState(dir), lyrics.detail(id!)]);
       if (!raw) return json({ ok: false, error: '没有测到的音高' }, 500);
       // 后台先把声音模型、移好调的伴奏准备好（排在队里，第一句试听会等它）
       void worker.call(rt, { cmd: 'warm', dir: edit, cfg: rt.cfg, key: state.key, voiceFocus: state.voiceFocus }).catch(() => {});
@@ -305,7 +309,7 @@ export function apply(ctx: HostContext): void {
   route('/api/dsh-singinglab/cover', ['GET'], async (request) => {
     const id = idOf(request);
     if (!validId(id)) return json({ ok: false, error: 'bad id' }, 400);
-    const song = await library.detail(id);
+    const song = await lyrics.detail(id);
     // 还在学的歌（歌库里还没有）也给封面：id 就是 <BV号>-p<分P>
     const bvid = song?.bvid ?? /^(BV[0-9A-Za-z]{10})-p\d+$/.exec(id)?.[1] ?? null;
     const bytes = bvid ? await covers.get(bvid) : null;

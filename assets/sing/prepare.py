@@ -57,7 +57,7 @@ def run(cmd: list, cwd: str | None = None, env: dict | None = None) -> str:
     return done.stdout
 
 
-def msst(cfg: dict, model: dict, source: Path, out: Path) -> Path:
+def msst(cfg: dict, model: dict, source: Path, out: Path, *, augment=False) -> Path:
     """跑一个 MSST 分离模型：入目录只放 source，返回出目录。"""
     inbox = out.with_name(out.name + "_in")
     shutil.rmtree(inbox, ignore_errors=True); shutil.rmtree(out, ignore_errors=True)
@@ -75,7 +75,7 @@ def msst(cfg: dict, model: dict, source: Path, out: Path) -> Path:
             local.write_text(yaml.dump(settings, sort_keys=False), encoding="utf-8")
             config = str(local.resolve())
     run([cfg["msstPython"], "inference.py", "--model_type", model["type"], "--config_path", config, "--start_check_point", model["checkpoint"],
-         "--input_folder", str(inbox.resolve()), "--store_dir", str(out.resolve())], cwd=cfg["msstDir"])
+         "--input_folder", str(inbox.resolve()), "--store_dir", str(out.resolve()), *(["--use_tta"] if augment else [])], cwd=cfg["msstDir"])
     return out
 
 
@@ -114,7 +114,7 @@ def sung_f0(vocal: np.ndarray) -> np.ndarray:
     return np.where(voiced & (rms > max(float(np.percentile(rms, 95)) * 0.1, 1e-4)), f0, 0.0)
 
 
-def choose_key(f0: np.ndarray, hop_ms: int = 10) -> tuple[int, float, dict]:
+def choose_key(f0: np.ndarray, hop_ms: int = 10, *, focus=False, target_hz: float | None = None) -> tuple[int, float, dict]:
     """同时衡量全曲和最难唱的持续音。保留停顿，只在打分时去掉短促的测量尖峰。"""
     voiced = np.isfinite(f0) & (f0 > 0)
     sung = f0[voiced]
@@ -137,8 +137,19 @@ def choose_key(f0: np.ndarray, hop_ms: int = 10) -> tuple[int, float, dict]:
         low_share = np.mean(notes + k < 58)
         scores[k] = float(risk + 0.25 * max(0, low_share - LOW_SHARE))
     best = min(scores.values())
-    key = min((k for k in KEYS if scores[k] <= best + NEAR + 1e-12), key=abs)
-    return key, float(np.median(sung)), {str(k): round(v, 3) for k, v in scores.items()}
+    near = [k for k in KEYS if scores[k] <= best + NEAR + 1e-12]
+    key = min(near, key=abs)
+    median = float(np.median(sung))
+    if focus and target_hz is None and median * 2 ** (key / 12) > TARGET_HZ:
+        # 没有模型专属音域时，只轻降偏高的歌曲；不把低声部抬到预设女声音域。
+        target_hz = TARGET_HZ
+    if isinstance(target_hz, (int, float)) and math.isfinite(target_hz) and target_hz > 0:
+        # 原来的沙哑风险容限内，最多多移三个半音；不让更多低音掉到安全音域之外。
+        low_limit = max(LOW_SHARE, np.mean(notes + key < 58))
+        safe = [k for k in near if abs(k - key) <= 3 and np.mean(notes + k < 58) <= low_limit]
+        aim = 12 * math.log2(target_hz / median)
+        key = min(safe, key=lambda k: (abs(k - aim), abs(k)))
+    return key, median, {str(k): round(v, 3) for k, v in scores.items()}
 
 
 def backing_shift(key: int) -> int:
@@ -187,7 +198,7 @@ def missing_lead(v: np.ndarray, l: np.ndarray, b: np.ndarray) -> list[tuple[int,
 
 
 def rescue_lead(vocals: Path, lead: Path, back: Path) -> dict:
-    """只在丢主唱处交叉淡化到整条人声，同步淡出和声，避免叠加原唱。"""
+    """从和声里补主唱，前后主唱的声像足够明确时，只补同一声像上的成分。"""
     voc, sr = sf.read(vocals, dtype="float32", always_2d=True)
     n, hop = len(voc), sr // 20
 
@@ -211,6 +222,7 @@ def rescue_lead(vocals: Path, lead: Path, back: Path) -> dict:
 
     spans = missing_lead(level(voc), level(ld), level(bk))
     g = np.zeros(n, dtype=np.float32)
+    regions = []
     for a, b in spans:
         s, e = a * hop, min(b * hop, n)
         g[s:e] = 1
@@ -218,10 +230,34 @@ def rescue_lead(vocals: Path, lead: Path, back: Path) -> dict:
         left, right = g[max(0, s - hop):s], g[e:e + hop]
         np.maximum(left, np.linspace(0, 1, len(left)), out=left)
         np.maximum(right, np.linspace(1, 0, len(right)), out=right)
+        lo, hi = max(0, s - hop), min(n, e + hop)
+        if regions and lo <= regions[-1][1]:
+            regions[-1][1] = hi
+        else:
+            regions.append([lo, hi])
     if spans:
-        gain = g[:, None]
-        ld += (voc - ld) * gain
-        bk *= 1 - gain
+        for lo, hi in regions:
+            gain = g[lo:hi, None]
+            add = voc[lo:hi] - ld[lo:hi]
+            remove = bk[lo:hi]
+            if voc.shape[1] == 2:
+                # 前后各看 300ms 的正常主唱。高度一致的左右声道比例表示同一声像。
+                anchors = []
+                for x, y in ((max(0, lo - 6 * hop), lo), (hi, min(n, hi + 6 * hop))):
+                    ref = ld[x:y:8]
+                    if len(ref) and np.mean(ref ** 2) > max(1e-7, .25 * np.mean(voc[x:y:8] ** 2)):
+                        anchors.append(ref)
+                if anchors:
+                    ref = np.concatenate(anchors)
+                    energy, axes = np.linalg.eigh(ref.T @ ref)
+                    axis = axes[:, -1]
+                    if energy[-1] > .95 * energy.sum() and axis[0] * axis[1] >= 0:
+                        along = (add @ axis)[:, None] * axis
+                        if np.sum((add - along) ** 2) > .01 * np.sum(add ** 2):
+                            add = along
+                            remove = (remove @ axis)[:, None] * axis
+            ld[lo:hi] += add * gain
+            bk[lo:hi] -= remove * gain
         sf.write(lead, ld, sr, subtype="FLOAT")
     if spans or residual:
         sf.write(back, bk, sr, subtype="FLOAT")
@@ -312,7 +348,7 @@ def resume_steps(work: Path, audio: Path, cfg: dict, key: int | None, max_sec: f
     manifest = work / "resume.json"
     with audio.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256")
-    digest.update(json.dumps([2, cfg, key, max_sec], sort_keys=True).encode())
+    digest.update(json.dumps([3, cfg, key, max_sec], sort_keys=True).encode())
     signature = digest.hexdigest()
     try:
         saved = json.loads(manifest.read_text(encoding="utf-8"))
@@ -379,7 +415,7 @@ def main() -> None:
     if cfg.get("karaoke"):
         rescued_path = work / "rescue.json"
         def karaoke() -> None:
-            done = msst(cfg, cfg["karaoke"], voc_path, work / "kar")
+            done = msst(cfg, cfg["karaoke"], voc_path, work / "kar", augment=cfg.get("preciseSeparation", False))
             shutil.copy(pick(done, "vocals"), lead_path)
             backing = next((p for p in done.rglob("*.wav") if p.stem.lower() in ("instrumental", "other")), None)
             if backing:
@@ -445,10 +481,10 @@ def main() -> None:
     # 定调放在修音高后面：用修好的音高算她每个调要唱的音；没有就自己测
     if a.key is not None:
         key, median, scores = a.key, 0.0, {}
-    elif plan_path.exists():
-        key, median, scores = choose_key(np.load(plan_path))
     else:
-        key, median, scores = choose_key(sung_f0(dry), hop_ms=20)
+        has_plan = plan_path.exists()
+        key, median, scores = choose_key(np.load(plan_path) if has_plan else sung_f0(dry), hop_ms=10 if has_plan else 20,
+                                         focus=cfg["voiceFocus"], target_hz=cfg.get("voiceTargetHz") if cfg["voiceFocus"] else None)
     emit(step="key", state="done", key=key, medianHz=round(median), score=scores.get(str(key)))
     # 学崩了就不往下做：报一句原因（插件原样交给她），非 0 退出，不写 song.json
     import quality

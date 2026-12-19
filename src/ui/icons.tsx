@@ -1,8 +1,12 @@
 import React from 'react';
 
-export type IconName = 'play' | 'pause' | 'prev' | 'next' | 'shuffle' | 'repeat' | 'repeat1' | 'volume' | 'mute' | 'down' | 'search' | 'fish' | 'note' | 'list' | 'close' | 'sun' | 'moon' | 'auto' | 'gear' | 'tune';
+export type IconName = 'play' | 'pause' | 'prev' | 'next' | 'shuffle' | 'repeat' | 'repeat1' | 'volume' | 'mute' | 'down' | 'search' | 'fish' | 'note' | 'list' | 'close' | 'sun' | 'moon' | 'auto' | 'gear' | 'tune' | 'grip' | 'lyrics' | 'disc' | 'scene';
 
 const PATHS: Record<IconName, React.ReactNode> = {
+  grip: <g fill="currentColor" stroke="none">{[6,12,18].map(y => <g key={y}><circle cx="9" cy={y} r="1.6"/><circle cx="15" cy={y} r="1.6"/></g>)}</g>,
+  lyrics: <g><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 10h10M7 14h7"/></g>,
+  disc: <g><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/><path d="M12 6a6 6 0 0 1 6 6"/></g>,
+  scene: <g><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m3 17 5-5 3 3 4-5 7 7"/><circle cx="8" cy="9" r="1"/></g>,
   play: <path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.6-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5Z" fill="currentColor" stroke="none" />,
   pause: <g fill="currentColor" stroke="none"><rect x="6.5" y="5" width="4" height="14" rx="1.4" /><rect x="13.5" y="5" width="4" height="14" rx="1.4" /></g>,
   prev: <g fill="currentColor" stroke="none"><path d="M18 6.2v11.6a.9.9 0 0 1-1.4.75L8.4 12.75a.9.9 0 0 1 0-1.5l8.2-5.8A.9.9 0 0 1 18 6.2Z" /><rect x="5" y="5.5" width="2.6" height="13" rx="1.1" /></g>,

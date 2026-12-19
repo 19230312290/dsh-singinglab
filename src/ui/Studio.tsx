@@ -26,6 +26,7 @@ interface StudioState {
   voices: Array<{ id: string; name: string; index?: string }>;
   voice: string | null;
   voiceFocus: boolean;
+  preciseSeparation: boolean;
   mirror: boolean;
 }
 
@@ -132,6 +133,14 @@ export function StudioPanel({ open, onClose }: { open: boolean; onClose: () => v
                   }} /> 新歌突出她的音色
                 </label>
                 <div className="sl-studio-sub">关闭原唱和声，有 .index 时加强目标音色检索。旧歌可在修音页单独切换。</div>
+                <label className="sl-focus">
+                  <input type="checkbox" disabled={!s.recipe.use.karaoke} checked={!!s.recipe.use.karaoke && s.preciseSeparation} onChange={e => {
+                    void post('settings', { preciseSeparation: e.target.checked }).then(load).catch(() => setMsg('保存分离设置失败'));
+                  }} /> 精细分离主唱和和声
+                </label>
+                <div className="sl-studio-sub">{s.recipe.use.karaoke
+                  ? '多次分离取平均，适合和声较重的歌。耗时更长，学新歌或重学时生效。'
+                  : '当前配方没有拆分主唱，请切换到推荐配方。'}</div>
               </> : null}
               <label className="sl-drop" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); void upload(e.dataTransfer.files); }}>
                 <input type="file" multiple accept=".pth,.index" onChange={(e) => void upload(e.target.files)} />

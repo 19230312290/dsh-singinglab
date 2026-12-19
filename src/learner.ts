@@ -1,7 +1,7 @@
 /**
  * 学歌：一次学一首（显卡只有一块），其余排队。
  * 一首 = 从 B 站取音频 → 跑 assets/sing/prepare.py（分离、拆主唱、去混响、对歌词、修音高、定调、质检、转成她的声音、混音）
- * → <歌库>/<BV号>-p<分P>/ 里出现 song.json 和 mix.mp3，歌库就有这首了。
+ * → 下载和断点续学沿用 BV 目录，学成后用歌名和音源命名目录及 MP3。
  * prepare.py 每做完一步吐一行 JSON，进度和这一步的名字原样转给页面。学崩了（质检没过）prepare.py 会说原因，原样给人看。
  *
  * 默认在本机学；设置里填了 remote（user@host:port）就把音频传过去在那台机器上学，再把歌曲包取回来。
@@ -12,6 +12,7 @@ import { createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readd
 import { constants, setPriority } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { Library, validId } from './library';
+import { organizeNewSong } from './organize';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { Bili } from './bili';
@@ -233,7 +234,15 @@ export class Learner {
     const out = learned ? mkdtempSync(join(this.options.songsDir, `.relearn-${job.id}-`)) : final;
     try {
       await this.learnInto(job, out);
-      if (!previous) return;
+      if (!previous) {
+        try {
+          organizeNewSong(this.options.songsDir, job.id);
+        } catch (err) {
+          // 成品已可播放，改名受阻（例如资源管理器占用）时保留原路径。
+          console.warn('歌曲已学成，整理文件名失败', err);
+        }
+        return;
+      }
       if (await library.audioPath(job.id) !== previous) throw new Error('重学期间歌曲位置变了，旧歌已保留');
       this.replaceSong(out, previous);
     } finally {
@@ -263,7 +272,7 @@ export class Learner {
     this.patch(job, { progress: 3 / TOTAL, label: STEPS[1].label });
     const meta = { title: job.title, artist: job.artist, source: `https://www.bilibili.com/video/${job.bvid}?p=${part.page}`, who: info.up };
     const plan = await this.options.plan(out);
-    if (plan.remote) await this.prepareRemote(job, out, audio, meta, plan, maxSec);
+    if (plan.remote) await this.prepareRemote(job, out, audio, { ...meta, source_title: info.title }, plan, maxSec);
     else {
       await this.runPrepare(job, plan.python, [this.options.script, '--config', plan.config, '--audio', audio, '--out', out,
         '--title', meta.title, '--artist', meta.artist, '--source', meta.source, `--source-title=${info.title}`, '--who', meta.who, '--max-sec', String(maxSec),

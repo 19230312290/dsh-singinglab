@@ -9,7 +9,9 @@ import { api } from './api';
 import { getEngine } from './engine';
 import { matchesSong } from '../search';
 import { Icon } from './icons';
-import { SceneView } from './SceneView';
+import { Backdrop } from './Backdrop';
+import { LyricsImport, openLyricsImport } from './LyricsImport';
+import { useCardPosition } from './useCardPosition';
 import type { SceneSpec } from './scene';
 
 const IDLE_MS = 4000;
@@ -21,22 +23,39 @@ const fmt = (sec: number) => {
   return `${m}:${String(s).padStart(2, '0')}`;
 };
 
-interface Props { spec: SceneSpec | null; onBack: () => void; theme: 'auto' | 'day' | 'night'; onTheme: () => void }
+interface Props { active: boolean; spec: SceneSpec | null; onBack: () => void; theme: 'auto' | 'day' | 'night'; onTheme: () => void }
 
-export function NowPlaying({ spec, onBack, theme, onTheme }: Props) {
+export function NowPlaying({ active, spec, onBack, theme, onTheme }: Props) {
   const engine = getEngine();
   const state = useSyncExternalStore(engine.subscribe, engine.getState);
   const song = state.current;
   const id = song?.id ?? state.queue[state.index] ?? null;
   const [listOpen, setListOpen] = useState(false);
-  const idle = useIdle(state.playing && !listOpen);
+  const [collapsed, setCollapsed] = useState(false);
+  const [display, setDisplay] = useState(false);
+  const [over, setOver] = useState(false);
+  const { card, style, grip } = useCardPosition();
+  const idle = useIdle(active && state.playing && !over && !display && !listOpen && !state.error);
+  useEffect(() => { setDisplay(false); setOver(false); }, [id, active]);
 
   return (
     <div className={`sl-now ${idle ? 'is-idle' : ''} ${listOpen ? 'is-list' : ''}`}>
-      {spec ? <SceneView spec={spec} song={song} /> : <div className="sl-scene sl-scene-missing" />}
+      <Backdrop key={id} song={song} spec={spec} active={active} settings={display} close={() => setDisplay(false)} />
       <button className="sl-back" onClick={onBack} title="回到歌库"><Icon name="down" /></button>
-      <section className={`sl-card sl-card-${spec?.card ?? 'left'}`}>
-        <div className="sl-card-head">
+      {collapsed ? (
+        <button className="sl-back sl-expand" onClick={() => setCollapsed(false)} title="展开播放器" aria-label="展开播放器">
+          <Icon name="disc" size={18} /><span>展开</span>
+        </button>
+      ) : (
+      <section className={`sl-card sl-card-${spec?.card ?? 'left'}`} ref={card} style={style}
+        onPointerEnter={() => setOver(true)} onPointerLeave={() => setOver(false)}>
+        <div className="sl-card-actions" {...grip}>
+          <Icon name="grip" size={18} />
+          <button onClick={openLyricsImport} disabled={!song} title="导入或编辑歌词"><Icon name="lyrics" size={16} />歌词</button>
+          <button onClick={() => setDisplay(true)} disabled={!song} title="更换画面或播放 MV"><Icon name="scene" size={16} />画面</button>
+          <button onClick={() => { setOver(false); setCollapsed(true); }} title="收起播放器"><Icon name="down" size={16} />收起</button>
+        </div>
+        <div className="sl-card-head" {...grip}>
           <MiniDisc id={id} />
           <div className="sl-card-meta">
             <div className="sl-title" title={song?.title}>{song?.title ?? (state.loading ? '……' : '还没放歌')}</div>
@@ -47,10 +66,11 @@ export function NowPlaying({ spec, onBack, theme, onTheme }: Props) {
             <Spectrum />
           </div>
         </div>
-        <Progress />
+        <Progress key={id} />
         <Controls onList={() => setListOpen((v) => !v)} listOpen={listOpen} theme={theme} onTheme={onTheme} />
         {state.error ? <div className="sl-error">{state.error}</div> : null}
-      </section>
+      </section>)}
+      {song && <LyricsImport key={song.id} song={song} />}
       <Playlist open={listOpen} side={spec?.card === 'left' ? 'left' : 'right'} onClose={() => setListOpen(false)} />
     </div>
   );
@@ -143,51 +163,52 @@ function Spectrum() {
 function Progress() {
   const engine = getEngine();
   const duration = useSyncExternalStore(engine.subscribe, () => engine.state.duration);
-  const fill = useRef<HTMLDivElement>(null);
   const now = useRef<HTMLSpanElement>(null);
-  const bar = useRef<HTMLDivElement>(null);
-  const [drag, setDragState] = useState<number | null>(null);
-  // 拖动位置先同步记在 ref 里：快速点一下时按下和松开之间可能还没重新渲染
-  const dragRef = useRef<number | null>(null);
-  const setDrag = (v: number | null) => {
-    dragRef.current = v;
-    setDragState(v);
-  };
+  const slider = useRef<HTMLInputElement>(null);
+  const pointer = useRef<number | null>(null);
 
   useEffect(() => {
+    const input = slider.current!;
     let raf = 0;
     const frame = () => {
-      raf = requestAnimationFrame(frame);
       const d = engine.state.duration || 0;
-      const t = dragRef.current ?? engine.time;
-      const p = d ? Math.min(1, t / d) : 0;
-      if (fill.current) fill.current.style.transform = `scaleX(${p})`;
-      if (now.current) now.current.textContent = fmt(t);
+      const t = pointer.current === null ? engine.time : input.valueAsNumber;
+      if (pointer.current === null) input.value = String(t);
+      input.style.setProperty('--progress', (d ? Math.min(100, t / d * 100) : 0) + '%');
+      const label = fmt(t);
+      if (now.current && now.current.textContent !== label) {
+        now.current.textContent = label;
+        input.setAttribute('aria-valuetext', label);
+      }
+      raf = requestAnimationFrame(frame);
     };
-    raf = requestAnimationFrame(frame);
+    frame();
     return () => cancelAnimationFrame(raf);
   }, [engine]);
 
-  const at = (clientX: number) => {
-    const r = bar.current!.getBoundingClientRect();
-    return Math.min(1, Math.max(0, (clientX - r.left) / r.width)) * (engine.state.duration || 0);
+  const finish = (e: React.PointerEvent<HTMLInputElement>) => {
+    if (pointer.current !== e.pointerId) return;
+    pointer.current = null;
+    engine.seek(e.currentTarget.valueAsNumber);
   };
-  const onDown = (e: React.PointerEvent) => {
-    setDrag(at(e.clientX));
-    try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* 拿不到捕获也照样能点 */ }
-  };
-  const onMove = (e: React.PointerEvent) => { if (dragRef.current !== null) setDrag(at(e.clientX)); };
-  const onUp = (e: React.PointerEvent) => {
-    if (dragRef.current === null) return;
-    engine.seek(at(e.clientX));
-    setDrag(null);
-  };
-
   return (
     <div className="sl-progress">
-      <div className={`sl-bar ${drag !== null ? 'is-drag' : ''}`} ref={bar} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={() => setDrag(null)}>
-        <div className="sl-bar-track"><div className="sl-bar-fill" ref={fill} /></div>
-      </div>
+      <input className="sl-bar" type="range" min={0} max={duration || 0} step="any" ref={slider}
+        defaultValue={0} disabled={!duration} aria-label="歌曲进度"
+        onPointerDown={e => {
+          if (e.button !== 0 || !e.isPrimary) return;
+          pointer.current = e.pointerId;
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }}
+        onPointerUp={finish} onLostPointerCapture={finish}
+        onPointerCancel={() => { pointer.current = null; }}
+        onInput={e => { if (pointer.current === null) engine.seek(e.currentTarget.valueAsNumber); }}
+        onKeyDown={e => {
+          if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+            e.preventDefault();
+            engine.seek(engine.time + (e.key === 'ArrowLeft' ? -5 : 5));
+          }
+        }} />
       <div className="sl-times"><span ref={now}>0:00</span><span>{fmt(duration)}</span></div>
     </div>
   );

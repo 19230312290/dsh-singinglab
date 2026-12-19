@@ -80,8 +80,8 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
-      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return;
-      if (!document.querySelector('.sl-root') || document.querySelector('.sl-editor')) return;
+      if (e.defaultPrevented || el?.closest('input, textarea, select, [role="slider"]') || el?.isContentEditable) return;
+      if (!document.querySelector('.sl-root') || document.querySelector('.sl-editor, .sl-lyric-dialog, .sl-display-dialog')) return;
       if (e.code === 'Space' && el?.closest('button')) return;
       if (e.code === 'Space') { e.preventDefault(); engine.toggle(); }
       else if (e.code === 'ArrowRight' && view === 'now') engine.seek(engine.time + 5);
@@ -102,7 +102,7 @@ export function App() {
           <Library onOpenNow={() => setView('now')} heroImage={spec ? api.assetUrl(spec.image) : null} />
         </div>
         <div className="sl-pane sl-pane-now" aria-hidden={view !== 'now'} ref={(el) => { el?.toggleAttribute('inert', view !== 'now'); }}>
-          <NowPlaying spec={spec} onBack={() => setView('library')} theme={pref} onTheme={cycleTheme} />
+          <NowPlaying active={view === 'now'} spec={spec} onBack={() => setView('library')} theme={pref} onTheme={cycleTheme} />
         </div>
       </div>
       <div className="sl-overlay">

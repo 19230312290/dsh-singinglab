@@ -7,6 +7,7 @@
 
 import React, { useEffect, useMemo, useRef } from 'react';
 import { getEngine } from './engine';
+import { openLyricsImport } from './LyricsImport';
 import type { LyricLine, SongDetail } from './api';
 
 const GAP_SEC = 5;
@@ -151,7 +152,7 @@ export function Lyrics({ song, variant = 'stage' }: Props) {
       <div className={`${cls} sl-lyrics-empty`}>
         <div className="sl-nolyrics">
           <div className="sl-nolyrics-title">{song.title}</div>
-          <div className="sl-nolyrics-sub">这首还没有歌词，安静听她唱吧</div>
+          <button type="button" className="sl-lyrics-add" onClick={openLyricsImport}>＋ 导入歌词</button>
         </div>
       </div>
     );

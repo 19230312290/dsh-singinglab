@@ -53,6 +53,10 @@ class Engine {
   private bins: Uint8Array<ArrayBuffer> | null = null;
   private listeners = new Set<Listener>();
   private loadSeq = 0;
+  private request?: AbortController;
+  private audioUrl?: string;
+  private pendingTime: number | null = null;
+  private playOnLoad = false;
   state: PlayerState = {
     songs: [], queue: [], index: -1, current: null, loading: false, playing: false,
     duration: 0, volume: readVolume(), shuffle: false, repeat: 'all', error: null,
@@ -69,8 +73,13 @@ class Engine {
     this.audio.volume = this.state.volume;
     this.audio.addEventListener('play', () => this.set({ playing: true }));
     this.audio.addEventListener('pause', () => this.set({ playing: false }));
-    this.audio.addEventListener('durationchange', () => this.set({ duration: this.audio.duration || this.state.current?.durationSec || 0 }));
-    this.audio.addEventListener('ended', () => this.onEnded());
+    this.audio.addEventListener('durationchange', () => {
+      if (Number.isFinite(this.audio.duration)) this.set({ duration: this.audio.duration });
+    });
+    this.audio.addEventListener('loadedmetadata', () => {
+      if (this.pendingTime !== null && this.audio.readyState >= 1) this.seek(this.pendingTime);
+    });
+    this.audio.addEventListener('ended', () => { if (this.audio.ended) this.onEnded(); });
     this.audio.addEventListener('error', () => {
       if (this.state.current) this.set({ error: '这首放不出来（音频读不到）', playing: false });
     });
@@ -150,19 +159,14 @@ class Engine {
   }
 
   openEditor(id: string | null): void {
-    if (id) this.audio.pause(); // 修音页自己试听，播放器先停，不叠在一起
+    if (id) { this.playOnLoad = false; this.audio.pause(); } // 修音页自己试听，播放器先停
     this.set({ editing: id });
   }
 
   /** 修音保存后歌库里的 mix.mp3 换了：正在放这首就从原来的位置接着放新的 */
   reloadSong(id: string): void {
     if (this.state.current?.id !== id) return;
-    const at = this.audio.currentTime, was = !this.audio.paused;
-    this.audio.src = `${api.audioUrl(id)}&v=${Date.now()}`;
-    this.audio.addEventListener('loadedmetadata', () => {
-      this.audio.currentTime = at;
-      if (was) void this.audio.play().catch(() => {});
-    }, { once: true });
+    void this.load(id, this.state.loading ? this.playOnLoad : !this.audio.paused, this.time);
   }
 
   async cancelJob(id: string): Promise<void> {
@@ -187,7 +191,7 @@ class Engine {
   }
 
   get time(): number {
-    return this.audio.currentTime || 0;
+    return this.pendingTime ?? this.audio.currentTime;
   }
 
   async refresh(): Promise<void> {
@@ -197,6 +201,16 @@ class Engine {
     } catch (err) {
       this.set({ error: `歌库读不出来：${(err as Error).message}` });
     }
+  }
+
+  /** 只更新歌词。切歌后迟到的响应不能替换正在播放的歌。 */
+  async refreshLyrics(id: string): Promise<void> {
+    const song = await api.song(id);
+    const current = this.state.current;
+    this.set({
+      songs: this.state.songs.map((s) => s.id === id ? { ...s, hasLyrics: song.hasLyrics } : s),
+      ...(current?.id === id ? { current: { ...current, lyrics: song.lyrics, hasLyrics: song.hasLyrics } } : {}),
+    });
   }
 
   /** 低频能量 0..1（没接上分析器时是 0） */
@@ -255,18 +269,41 @@ class Engine {
     await this.load(id, true);
   }
 
-  private async load(id: string, autoplay: boolean): Promise<void> {
+  private async load(id: string, autoplay: boolean, resumeAt?: number): Promise<void> {
     const seq = ++this.loadSeq;
+    this.request?.abort();
+    const { signal } = this.request = new AbortController();
     this.wire();
-    this.set({ loading: true, error: null });
-    this.audio.src = api.audioUrl(id);
-    if (autoplay) void this.audio.play().catch(() => {});
+    this.audio.pause();
+    this.audio.removeAttribute('src');
+    this.audio.load();
+    if (this.audioUrl) URL.revokeObjectURL(this.audioUrl);
+    this.audioUrl = undefined;
+    this.playOnLoad = autoplay;
+    this.pendingTime = resumeAt ?? null;
+    const current = this.state.current?.id === id ? this.state.current : null;
+    const duration = current?.durationSec ?? this.state.songs.find(s => s.id === id)?.durationSec ?? 0;
+    this.set({ current, duration, loading: true, playing: false, error: null });
     try {
-      const song = await api.song(id);
+      // 部分宿主会把 Range 请求转成整首的 200，直接给 audio 播放时一拖就回到 0。
+      // 一次取完当前这首 MP3，让浏览器直接在本地 Blob 上定位。
+      const [song, audio] = await Promise.all([
+        api.song(id),
+        fetch(api.audioUrl(id), { cache: 'no-store', signal }).then(r => {
+          if (!r.ok) throw new Error('无法读取歌曲音频');
+          return r.blob();
+        }),
+      ]);
       if (seq !== this.loadSeq) return;
-      this.set({ current: song, loading: false, duration: this.audio.duration || song.durationSec });
+      if (!audio.size) throw new Error('音频文件是空的');
+      this.audioUrl = URL.createObjectURL(audio);
+      this.audio.src = this.audioUrl;
+      this.set({ current: song, loading: false, duration: song.durationSec });
+      if (this.playOnLoad && !this.state.editing) void this.audio.play().catch(() => {});
     } catch (err) {
       if (seq !== this.loadSeq) return;
+      this.pendingTime = null;
+      this.request.abort();
       this.set({ loading: false, error: `这首读不出来：${(err as Error).message}` });
     }
   }
@@ -280,6 +317,11 @@ class Engine {
   }
 
   toggle(): void {
+    if (this.state.loading) { this.playOnLoad = !this.playOnLoad; return; }
+    if (!this.audioUrl && this.state.queue[this.state.index]) {
+      void this.load(this.state.queue[this.state.index], true);
+      return;
+    }
     if (!this.state.current) {
       const first = this.state.songs[0];
       if (first) void this.playSong(first.id);
@@ -291,7 +333,13 @@ class Engine {
   }
 
   seek(sec: number): void {
-    const d = this.state.duration || this.audio.duration || 0;
+    if (!Number.isFinite(sec)) return;
+    if (this.state.loading || this.audio.readyState < 1) {
+      this.pendingTime = Math.max(0, sec);
+      return;
+    }
+    this.pendingTime = null;
+    const d = Number.isFinite(this.audio.duration) ? this.audio.duration : this.state.duration;
     this.audio.currentTime = clamp(sec, 0, Math.max(0, d - 0.05));
   }
 
