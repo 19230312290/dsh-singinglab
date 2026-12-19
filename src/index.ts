@@ -32,7 +32,7 @@
 import { createReadStream } from 'node:fs';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { Bili, guessTitle, parseVideoRef } from './bili';
@@ -45,6 +45,7 @@ import { Studio } from './studio';
 import { pushCommand, runtime, setStarted } from './runtime';
 import { compose } from './pitch';
 import { Library, validId } from './library';
+import { registerLyricsImport } from './lyricsImport';
 
 export const name = 'dsh-singinglab';
 export const inject = ['connection'];
@@ -71,11 +72,13 @@ export interface Settings {
   recipe: RecipeChoice;
   /** 用哪个声音（空 = 最新导入的那个） */
   voice: string | null;
+  voiceFocus: boolean;
+  preciseSeparation: boolean;
   /** 模型镜像（我们在 ModelScope 上的），空 = 用目录里写的 */
   mirror: string;
 }
 
-const DEFAULTS: Settings = { libraries: [], python: '', config: '', remote: '', maxSec: 600, songsDir: '', recipe: { id: 'recommended' }, voice: null, mirror: '' };
+const DEFAULTS: Settings = { libraries: [], python: '', config: '', remote: '', maxSec: 600, songsDir: '', recipe: { id: 'recommended' }, voice: null, voiceFocus: true, preciseSeparation: false, mirror: '' };
 
 const dataDir = join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'dsh-singinglab');
 /** lib/index.js 旁边的 ../assets */
@@ -99,6 +102,8 @@ function normalize(raw: any): Settings {
     maxSec: Number(raw?.maxSec) > 0 ? Number(raw.maxSec) : DEFAULTS.maxSec,
     songsDir: str(raw?.songsDir, DEFAULTS.songsDir),
     recipe: raw?.recipe && typeof raw.recipe.id === 'string' ? { id: raw.recipe.id, ...(raw.recipe.custom ? { custom: raw.recipe.custom } : {}) } : DEFAULTS.recipe,
+    voiceFocus: raw?.voiceFocus !== false,
+    preciseSeparation: raw?.preciseSeparation === true,
     voice: typeof raw?.voice === 'string' && raw.voice ? raw.voice : null,
     mirror: str(raw?.mirror, DEFAULTS.mirror),
   };
@@ -182,12 +187,13 @@ export function apply(ctx: HostContext): void {
     }), `dsh-singinglab ${path}`);
   const idOf = (request: Request) => new URL(request.url).searchParams.get('id');
 
-  route('/api/dsh-singinglab/library', ['GET'], async () => json({ ok: true, songs: await library.list() }));
+  const lyrics = registerLyricsImport(route, dataDir, library);
+  route('/api/dsh-singinglab/library', ['GET'], async () => json({ ok: true, songs: await lyrics.list() }));
 
   route('/api/dsh-singinglab/song', ['GET'], async (request) => {
     const id = idOf(request);
     if (!validId(id)) return json({ ok: false, error: 'bad id' }, 400);
-    const song = await library.detail(id);
+    const song = await lyrics.detail(id);
     return song ? json({ ok: true, song }) : json({ ok: false, error: '歌库里没有这首' }, 404);
   });
 
@@ -205,7 +211,7 @@ export function apply(ctx: HostContext): void {
     if (!validId(id)) throw new Error('bad id');
     const dir = await library.dirOf(id);
     if (!dir) throw new Error('歌库里没有这首');
-    if (!dir.startsWith(songsDirOf(settings))) throw new Error('这首在只读的歌库目录里，修不了');
+    if (dirname(resolve(dir)) !== resolve(songsDirOf(settings))) throw new Error('这首在只读的歌库目录里，修不了');
     if (!(await hasEdit(dir))) throw Object.assign(new Error('这首是以前学的，没留下修音要用的分轨：重学一遍就能修'), { relearn: true });
     return { dir, edit: editDir(dir), rt: await studio!.editRuntime(dir) };
   };
@@ -221,7 +227,7 @@ export function apply(ctx: HostContext): void {
   runtime.pitch = {
     async open(id) {
       const { dir, edit } = await editable(id);
-      const [raw, plan, state, song] = await Promise.all([readNpy(join(edit, 'raw.npy')), readNpy(join(edit, 'plan.npy')), readEditState(dir), library.detail(id)]);
+      const [raw, plan, state, song] = await Promise.all([readNpy(join(edit, 'raw.npy')), readNpy(join(edit, 'plan.npy')), readEditState(dir), lyrics.detail(id)]);
       if (!raw || !song) throw new Error('这首的音高读不到');
       return { song, raw, plan, state };
     },
@@ -230,8 +236,8 @@ export function apply(ctx: HostContext): void {
       const [raw, plan, state] = await Promise.all([readNpy(join(edit, 'raw.npy')), readNpy(join(edit, 'plan.npy')), readEditState(dir)]);
       if (!raw) throw new Error('这首的音高读不到');
       const k = Math.max(-24, Math.min(24, Math.round(key)));
+      const out = await worker.call(rt, { cmd: 'save', dir: edit, cfg: rt.cfg, f0: b64(compose(raw, plan, ops)), key: k, voiceFocus: state.voiceFocus });
       await writeEditState(dir, { ...state, key: k, ops: ops.slice(0, 2000) });
-      const out = await worker.call(rt, { cmd: 'save', dir: edit, cfg: rt.cfg, f0: b64(compose(raw, plan, ops)), key: k });
       pushCommand({ type: 'edited', songId: id });
       return { sec: out.sec };
     },
@@ -242,10 +248,10 @@ export function apply(ctx: HostContext): void {
     try {
       const { dir, edit, rt } = await editable(id);
       const info = await worker.call(rt, { cmd: 'info', dir: edit, cfg: rt.cfg });
-      const [raw, plan, state, song] = await Promise.all([readNpy(join(edit, 'raw.npy')), readNpy(join(edit, 'plan.npy')), readEditState(dir), library.detail(id!)]);
+      const [raw, plan, state, song] = await Promise.all([readNpy(join(edit, 'raw.npy')), readNpy(join(edit, 'plan.npy')), readEditState(dir), lyrics.detail(id!)]);
       if (!raw) return json({ ok: false, error: '没有测到的音高' }, 500);
       // 后台先把声音模型、移好调的伴奏准备好（排在队里，第一句试听会等它）
-      void worker.call(rt, { cmd: 'warm', dir: edit, cfg: rt.cfg, key: state.key }).catch(() => {});
+      void worker.call(rt, { cmd: 'warm', dir: edit, cfg: rt.cfg, key: state.key, voiceFocus: state.voiceFocus }).catch(() => {});
       return json({
         ok: true, id, title: song?.title ?? id, artist: song?.artist ?? '', durationSec: info.durationSec, frames: info.frames,
         raw: b64(raw), plan: plan ? b64(plan) : null, state, lyrics: song?.lyrics ?? [],
@@ -272,37 +278,38 @@ export function apply(ctx: HostContext): void {
     if (stem) return serveFile(request, join(edit, stem[1]), stem[2]);
     if (name === 'phrase') return serveFile(request, join(edit, 'phrase.wav'), 'audio/wav', 'no-store');
     if (name === 'accomp') {
-      const out = await worker.call(rt, { cmd: 'accomp', dir: edit, key: Number(q.get('key')) || 0 });
+      const out = await worker.call(rt, { cmd: 'accomp', dir: edit, voiceFocus: q.get('focus') === '1', key: Number(q.get('key')) || 0 });
       return serveFile(request, out.file, 'audio/mpeg');
     }
     return json({ ok: false, error: 'bad name' }, 400);
   });
 
   route('/api/dsh-singinglab/edit-phrase', ['POST'], async (request) => {
-    const body = await request.json().catch(() => ({})) as { id?: string; start?: number; end?: number; f0?: string; key?: number };
+    const body = await request.json().catch(() => ({})) as { id?: string; start?: number; end?: number; f0?: string; key?: number; voiceFocus?: boolean };
     const { edit, rt } = await editable(body.id ?? null);
     const f0 = f0In(body.f0);
     if (!f0 || !(Number(body.end) > Number(body.start))) return json({ ok: false, error: '要渲染哪一段？' }, 400);
-    const out = await worker.call(rt, { cmd: 'phrase', dir: edit, cfg: rt.cfg, start: Number(body.start), end: Math.min(Number(body.end), Number(body.start) + 60), f0, key: Number(body.key) || 0 });
+    const out = await worker.call(rt, { cmd: 'phrase', dir: edit, cfg: rt.cfg, voiceFocus: body.voiceFocus === true, start: Number(body.start), end: Math.min(Number(body.end), Number(body.start) + 60), f0, key: Number(body.key) || 0 });
     return json({ ok: true, start: out.start, end: out.end, renderSec: out.renderSec });
   });
 
   route('/api/dsh-singinglab/edit-save', ['POST'], async (request) => {
-    const body = await request.json().catch(() => ({})) as { id?: string; f0?: string; key?: number; ops?: EditOp[] };
+    const body = await request.json().catch(() => ({})) as { id?: string; f0?: string; key?: number; ops?: EditOp[]; voiceFocus?: boolean };
     const { dir, edit, rt } = await editable(body.id ?? null);
     const f0 = f0In(body.f0);
     if (!f0) return json({ ok: false, error: '没有音高' }, 400);
     const key = Math.max(-24, Math.min(24, Math.round(Number(body.key) || 0)));
     const state = await readEditState(dir);
-    await writeEditState(dir, { ...state, key, ops: Array.isArray(body.ops) ? body.ops.slice(0, 2000) : state.ops });
-    const out = await worker.call(rt, { cmd: 'save', dir: edit, cfg: rt.cfg, f0, key });
+    const voiceFocus = typeof body.voiceFocus === 'boolean' ? body.voiceFocus : state.voiceFocus;
+    const out = await worker.call(rt, { cmd: 'save', dir: edit, cfg: rt.cfg, f0, key, voiceFocus });
+    await writeEditState(dir, { ...state, key, voiceFocus, ops: Array.isArray(body.ops) ? body.ops.slice(0, 2000) : state.ops });
     return json({ ok: true, sec: out.sec, editedAt: out.editedAt });
   });
 
   route('/api/dsh-singinglab/cover', ['GET'], async (request) => {
     const id = idOf(request);
     if (!validId(id)) return json({ ok: false, error: 'bad id' }, 400);
-    const song = await library.detail(id);
+    const song = await lyrics.detail(id);
     // 还在学的歌（歌库里还没有）也给封面：id 就是 <BV号>-p<分P>
     const bvid = song?.bvid ?? /^(BV[0-9A-Za-z]{10})-p\d+$/.exec(id)?.[1] ?? null;
     const bytes = bvid ? await covers.get(bvid) : null;
@@ -347,7 +354,8 @@ export function apply(ctx: HostContext): void {
     if (ref) {
       const info = await bili.info(ref.bvid);
       if (!info) return json({ ok: false, error: '找不到这个视频' }, 404);
-      const part = info.parts.find((p) => p.page === ref.page) ?? info.parts[0];
+      const part = ref.page ? info.parts.find((p) => p.page === ref.page) : info.parts[0];
+      if (ref.page && !part) return json({ ok: false, error: '找不到指定的分 P' }, 404);
       return json({ ok: true, hits: [{ bvid: info.bvid, page: part?.page ?? 1, title: info.title, up: info.up, durationSec: part?.durationSec ?? info.durationSec, views: 0, cover: info.cover, guess: guessTitle(info.title) }] });
     }
     const hits = await bili.search(q);

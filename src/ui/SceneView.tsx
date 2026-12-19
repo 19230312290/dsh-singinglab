@@ -5,7 +5,7 @@
  *   海面   海上一闪一闪的反光，副歌、声音大时多一些
  *   唱片   窗台唱片机上那张唱片在转（scene.json 里写了位置才有）
  *   歌词   映在窗玻璃上
- * 这些层和插画在同一个会动的容器里，所以呼吸、视差时一起动，对得上画。
+ * 歌词和导入按钮用固定的点击区域，其他层跟随插画移动。
  */
 
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -73,6 +73,11 @@ export function SceneView({ spec, song }: Props) {
 
   const img = p ? { left: p.left, top: p.top, width: spec.width * p.scale, height: spec.height * p.scale } : null;
   const glass = p ? toPx(spec.glass, spec, p) : null;
+  // 窄屏裁掉窗户时，把歌词留在可见区域，给场景视差留边。
+  if (glass && size.w > 0) {
+    glass.width = Math.min(glass.width, Math.max(1, size.w - 56));
+    glass.left = Math.max(28, Math.min(glass.left, size.w - glass.width - 28));
+  }
   const beam = p && spec.beam ? { ...toPx(spec.beam, spec, p), angle: spec.beam.angle } : null;
 
   return (
@@ -89,12 +94,12 @@ export function SceneView({ spec, song }: Props) {
         {p ? <Sparkles spec={spec} p={p} w={size.w} h={size.h} /> : null}
         {p ? <FxLayer spec={spec} p={p} w={size.w} h={size.h} /> : null}
         {p && spec.turntable ? <Turntable spec={spec} p={p} /> : null}
-        {glass ? (
-          <div className="sl-glass" style={glass}>
-            <Lyrics song={song} variant="glass" />
-          </div>
-        ) : null}
       </div>
+      {glass ? (
+        <div className="sl-glass" style={glass}>
+          <Lyrics song={song} variant="glass" />
+        </div>
+      ) : null}
     </div>
   );
 }

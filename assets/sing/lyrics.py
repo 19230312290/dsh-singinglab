@@ -12,6 +12,7 @@
 
 import json
 import re
+import sys
 import urllib.parse
 import urllib.request
 
@@ -130,11 +131,35 @@ def text_score(heard: str, lyric: str) -> tuple[float, str]:
     return round(len(hl & ll) / max(1, len(hl)), 3), "latin"
 
 
+def _segments(y16k: np.ndarray, model_path: str, **options) -> list:
+    from ctranslate2 import get_cuda_device_count
+    from faster_whisper import WhisperModel
+    audio = np.asarray(y16k, dtype=np.float32)
+
+    def recognize(device, precision):
+        model = WhisperModel(model_path, device=device, compute_type=precision)
+        segments, _ = model.transcribe(audio, **options)
+        return list(segments)  # 推理会延迟到遍历时；整次成功再交给对齐器。
+
+    try:
+        if get_cuda_device_count() > 0:
+            if sys.platform == "win32":
+                # Windows 学歌引擎的 cuBLAS / cuDNN 随 PyTorch 安装；让它用自己的 DLL 目录加载。
+                try:
+                    import torch
+                except (ImportError, OSError):
+                    pass   # 单独安装的 Whisper 也可以使用系统 CUDA。
+            return recognize("cuda", "float16")
+    except (RuntimeError, OSError, ValueError) as err:
+        if not any(s in str(err).lower() for s in ("cuda", "cublas", "cudnn", "out of memory", "float16 compute type")):
+            raise
+        print("显卡暂时不能转写歌词，改用 CPU 继续。", file=sys.stderr, flush=True)
+    return recognize("cpu", "int8")
+
+
 def transcribe(y16k: np.ndarray, model_path: str, seconds: float = 150) -> str:
     """听前两分半唱了什么（只用来核对是不是这首歌，不用它的时间）"""
-    from faster_whisper import WhisperModel
-    model = WhisperModel(model_path, device="cuda", compute_type="float16")
-    segs, _ = model.transcribe(y16k[:int(seconds * SR)].astype(np.float32), vad_filter=True, beam_size=1)
+    segs = _segments(y16k[:int(seconds * SR)], model_path, vad_filter=True, beam_size=1)
     return " ".join(s.text for s in segs)
 
 
@@ -188,11 +213,9 @@ def _units(text: str) -> list[str]:
 
 def heard_units(y16k: np.ndarray, model_path: str, language: str | None = None) -> list[tuple[str, float, float]]:
     """整首听一遍，带每个词的时间；一个词里的字平均分它的时间"""
-    from faster_whisper import WhisperModel
-    model = WhisperModel(model_path, device="cuda", compute_type="float16")
     # 不开 VAD：它把唱歌当成不是在说话，会切掉一大半
-    segs, _ = model.transcribe(y16k.astype(np.float32), vad_filter=False, beam_size=5, word_timestamps=True,
-                               language=language, condition_on_previous_text=False, no_speech_threshold=0.9)
+    segs = _segments(y16k, model_path, vad_filter=False, beam_size=5, word_timestamps=True,
+                     language=language, condition_on_previous_text=False, no_speech_threshold=0.9)
     out = []
     for s in segs:
         for w in s.words or []:
