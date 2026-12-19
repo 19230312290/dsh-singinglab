@@ -1,6 +1,7 @@
 /** 歌库：搜索、排序、封面网格；底下一条迷你播放条，点它回到正在播放。 */
 
-import React, { useDeferredValue, useMemo, useState, useSyncExternalStore } from 'react';
+import React, { useDeferredValue, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { matchesSong } from '../search';
 import { api, type Hit, type SongSummary } from './api';
 import { getEngine } from './engine';
 import { Icon } from './icons';
@@ -18,7 +19,7 @@ export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroI
 
   const shown = useMemo(() => {
     const list = q
-      ? s.songs.filter((x) => `${x.title} ${x.artist} ${x.who}`.toLowerCase().includes(q))
+      ? s.songs.filter((x) => matchesSong(x, q))
       : s.songs.slice();
     if (sort === 'title') list.sort((a, b) => collator.compare(a.title, b.title));
     return list;
@@ -28,16 +29,24 @@ export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroI
   const [bili, setBili] = useState<{ q: string; hits: Hit[] | null; error?: string } | null>(null);
   const [tab, setTab] = useState<'mine' | 'bili'>('mine');
   const [picking, setPicking] = useState<Hit | null>(null);
+  const request = useRef(0);
+  const header = useRef<HTMLElement>(null);
   const searchBili = async (text = query) => {
     const t = text.trim();
     if (!t) return;
     setTab('bili');
-    if (bili?.q === t && bili.hits) return;
+    requestAnimationFrame(() => {
+      const head = header.current;
+      if (head?.parentElement) head.parentElement.scrollTop = head.offsetTop;
+    });
+    if (bili?.q === t && (bili.hits === null || bili.hits.length)) return;
+    const seq = ++request.current;
     setBili({ q: t, hits: null });
     try {
-      setBili({ q: t, hits: await api.search(t) });
+      const hits = await api.search(t);
+      if (request.current === seq) setBili({ q: t, hits });
     } catch (err) {
-      setBili({ q: t, hits: [], error: (err as Error).message });
+      if (request.current === seq) setBili({ q: t, hits: [], error: (err as Error).message });
     }
   };
   const play = (song: SongSummary) => {
@@ -74,7 +83,7 @@ export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroI
           </div>
         </div>
       </section>
-      <header className="sl-lib-head">
+      <header className="sl-lib-head" ref={header}>
         <div className="sl-lib-title">全部歌曲</div>
         <div className="sl-lib-tools">
           <button className="sl-btn sl-studio-btn" onClick={() => engine.openStudio()} title="学歌设置：环境、她的声音、配方">
@@ -82,7 +91,7 @@ export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroI
           </button>
           <label className="sl-search">
             <Icon name="search" size={18} />
-            <input value={query} onChange={(e) => { setQuery(e.target.value); setTab('mine'); }} onKeyDown={(e) => { if (e.key === 'Enter') void searchBili(); }} placeholder="找歌：她会唱的；回车去 B 站找" />
+            <input value={query} onChange={(e) => { setQuery(e.target.value); setTab('mine'); }} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) void searchBili(); }} placeholder="找歌，回车去 B 站找" />
           </label>
           <div className="sl-seg" role="tablist">
             <button className={sort === 'recent' ? 'is-on' : ''} onClick={() => setSort('recent')}>最近学会</button>
@@ -100,7 +109,7 @@ export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroI
         </div>
       ) : null}
 
-      {q && tab === 'bili' && bili ? <BiliResults result={bili} onClose={() => setTab('mine')} onPick={setPicking} /> : (
+      {q && tab === 'bili' && bili ? <BiliResults result={bili} onClose={() => setTab('mine')} onPick={setPicking} onOpen={onOpenNow} /> : (
         <>
           {q && !shown.length ? (
             <div className="sl-bili-bar">
@@ -148,7 +157,7 @@ function LearnConfirm({ hit, onClose }: { hit: Hit; onClose: () => void }) {
 }
 
 /** B 站搜出来的视频：点「学这首」先确认歌名（对歌词要用），再开始学 */
-function BiliResults({ result, onClose, onPick }: { result: { q: string; hits: Hit[] | null; error?: string }; onClose: () => void; onPick: (h: Hit) => void }) {
+function BiliResults({ result, onClose, onPick, onOpen }: { onOpen: () => void; result: { q: string; hits: Hit[] | null; error?: string }; onClose: () => void; onPick: (h: Hit) => void }) {
   const engine = getEngine();
   const s = useSyncExternalStore(engine.subscribe, engine.getState);
   const learned = new Set(s.songs.map((x) => x.id));
@@ -178,7 +187,7 @@ function BiliResults({ result, onClose, onPick }: { result: { q: string; hits: H
               <div className="sl-card-title" title={h.title}>{h.title}</div>
               <div className="sl-card-sub">{h.up}</div>
               {state === 'learned'
-                ? <button className="sl-btn sl-hit-btn" onClick={() => void engine.playSong(id)}><Icon name="play" size={15} /> 她会唱，听听</button>
+                ? <button className="sl-btn sl-hit-btn" onClick={() => { void engine.playSong(id); onOpen(); }}><Icon name="play" size={15} /> 她会唱，听听</button>
                 : state === 'learning'
                   ? <button className="sl-btn sl-hit-btn" disabled>正在学……</button>
                   : <button className="sl-btn sl-btn-primary sl-hit-btn" onClick={() => onPick(h)}><Icon name="note" size={15} /> 学这首</button>}
@@ -202,7 +211,7 @@ function Card({ song, active, playing, onPlay }: { song: SongSummary; active: bo
         {!song.hasLyrics ? <span className="sl-card-tag">无歌词</span> : null}
       </div>
       <div className="sl-card-title">{song.title}</div>
-      <div className="sl-card-sub">{song.artist || song.who || ' '}</div>
+      <div className="sl-card-sub" title={song.alias}>{[song.artist, song.who].filter(Boolean).join(' · ') || song.alias || ' '}</div>
     </button>
   );
 }

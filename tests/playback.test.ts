@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { biliSource, playerUrl } from '../src/ui/media';
+import { dockSong } from '../src/ui/engine';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -77,5 +78,24 @@ it('does not reuse a pending seek when changing songs', async () => {
   expect(e.state.current?.id).toBe('B');
   expect(e.time).toBe(0);
   expect(audio.paused).toBe(false);
+  URL.revokeObjectURL(audio.src);
+});
+
+it('shows the global pause dock while the singing panel is closed, and hides it inside the panel', async () => {
+  const { e, audio } = await setup();
+  // 还没放歌：即使不在唱歌页面也不显示
+  expect(e.state.panelOpen).toBe(false);
+  expect(dockSong(e.state)).toBeNull();
+  await e.playSong('A', ['A']);
+  audio.ready();
+  expect(e.state.playing).toBe(true);
+  expect(dockSong(e.state)?.id).toBe('A');
+  // 进「唱歌」页面：播放器卡片 / 歌库底栏自己带暂停，迷你条让位，歌继续放
+  e.setPanelOpen(true);
+  expect(dockSong(e.state)).toBeNull();
+  expect(audio.paused).toBe(false);
+  // 离开「唱歌」页面：迷你条回来接管暂停
+  e.setPanelOpen(false);
+  expect(dockSong(e.state)?.id).toBe('A');
   URL.revokeObjectURL(audio.src);
 });

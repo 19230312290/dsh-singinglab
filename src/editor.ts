@@ -104,6 +104,7 @@ export interface EditState {
   format: 1;
   autoKey: number;
   key: number;
+  voiceFocus?: boolean;
   keyScores?: Record<string, number>;
   ops: EditOp[];
 }
@@ -131,7 +132,7 @@ export async function hasEdit(songDir: string): Promise<boolean> {
 
 export async function readEditState(songDir: string): Promise<EditState> {
   const raw = JSON.parse((await readFile(join(editDir(songDir), 'edit.json'), 'utf8')).replace(/^﻿/, ''));
-  return { format: 1, autoKey: Number(raw.autoKey) || 0, key: Number(raw.key ?? raw.autoKey) || 0, keyScores: raw.keyScores, ops: Array.isArray(raw.ops) ? raw.ops : [] };
+  return { format: 1, autoKey: Number(raw.autoKey) || 0, key: Number(raw.key ?? raw.autoKey) || 0, keyScores: raw.keyScores, voiceFocus: raw.voiceFocus === true, ops: Array.isArray(raw.ops) ? raw.ops : [] };
 }
 
 export async function writeEditState(songDir: string, state: EditState): Promise<void> {

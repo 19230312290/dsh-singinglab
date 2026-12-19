@@ -15,6 +15,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { matchesSong } from './search';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { guessTitle, parseVideoRef } from './bili';
 import type { Job } from './learner';
@@ -56,7 +57,7 @@ function tellSession(ctx: AgentContext, job: Job): void {
   }
   const took = job.startedAt && job.endedAt ? `（用时 ${clock((job.endedAt - job.startedAt) / 1000)}）` : '';
   const text = job.state === 'done'
-    ? `[唱歌插件] 《${job.title}》学会了${took}，播放器会自动放（正在放别的就排在下一首）。`
+    ? `[唱歌插件] 《${job.title}》学会了${took}，播放器会自动放（正在放别的就排在下一首）；窗口右边会浮出迷你播放条（可拖动、可收起），可以暂停。`
     : `[唱歌插件] 《${job.title}》没学成：${job.reason ?? '原因不明'}`;
   // 和 DSH 自己的用户消息一样：带 id 和 role，冻结
   void agent.followup(Object.freeze({ id: randomUUID(), role: 'user', content: [{ type: 'text', text }], source: { kind: 'dsh-singinglab' } }));
@@ -149,7 +150,7 @@ export function apply(ctx: AgentContext): void {
     async execute(args: { query?: string }) {
       const { library, bili } = await rt();
       const q = String(args.query ?? '').trim();
-      const mine = (await library.list()).filter((s) => `${s.title} ${s.artist}`.toLowerCase().includes(q.toLowerCase().split(/\s+/)[0] ?? '')).slice(0, 5);
+      const mine = (await library.list()).filter((s) => matchesSong(s, q)).slice(0, 5);
       const ref = parseVideoRef(q);
       const hits = ref ? await bili.info(ref.bvid).then((i) => (i ? [{ bvid: i.bvid, title: i.title, up: i.up, durationSec: i.durationSec, views: 0, cover: i.cover }] : [])) : (await bili.search(q)) ?? [];
       return [
@@ -162,7 +163,7 @@ export function apply(ctx: AgentContext): void {
 
   reg(defineTool({
     name: 'singinglab_learn',
-    description: '让她学一首歌（B 站视频）：在用户电脑上分离人声、换成她的声音，一首大约 3 分钟（看显卡）。在后台学，学会了播放器会自动放（正在放别的就排到下一首），不用等它学完：告诉用户大概几分钟后会放，这一轮就可以结束。学完（或没学成）会在这个会话里收到一条「[唱歌插件]」消息。歌名要准（对歌词要用）。',
+    description: '让她学一首歌（B 站视频）：在用户电脑上分离人声、换成她的声音，一首大约 3 分钟（看显卡）。在后台学，学会了播放器会自动放（正在放别的就排到下一首），窗口右边会浮出迷你播放条（可拖动、可收起），可以暂停 / 下一首 / 打开播放器。不用等它学完：告诉用户大概几分钟后会放，这一轮就可以结束。学完（或没学成）会在这个会话里收到一条「[唱歌插件]」消息。歌名要准（对歌词要用）。',
     parameters: {
       bvid: { type: 'string', required: true, description: 'BV 号或视频链接' },
       title: { type: 'string', required: true, description: '歌名（干净的歌名，不要「MV」「高音质」这些）' },
@@ -179,21 +180,21 @@ export function apply(ctx: AgentContext): void {
       if (lack) return `${lack}\n可以先调 singinglab_prepare。`;
       const job = learner.learn({ bvid: ref.bvid, page: args.page ?? ref.page, title: String(args.title ?? ''), artist: args.artist, autoplay: !args.relearn, ...(args.relearn ? { relearn: true } : {}), ...(exec?.agent?.id ? { session: exec.agent.id } : {}) });
       return job.state === 'queued' && learner.jobs.some((j) => j.state === 'running' && j.id !== job.id)
-        ? `排上了《${job.title}》，前面还有歌在学。在后台学，学会了会自动放，学完会告诉你，不用等。`
-        : `开始学《${job.title}》，在后台学，大约 3 分钟，学会了会自动放，学完会告诉你，不用等。`;
+        ? `排上了《${job.title}》，前面还有歌在学。在后台学，学会了会自动放，窗口右边会浮出迷你播放条（可拖动、可收起），可以暂停；学完会告诉你，不用等。`
+        : `开始学《${job.title}》，在后台学，大约 3 分钟，学会了会自动放，窗口右边会浮出迷你播放条（可拖动、可收起），可以暂停；学完会告诉你，不用等。`;
     },
   }), 'singinglab_learn');
 
   reg(defineTool({
     name: 'singinglab_play',
-    description: '放一首已经学会的歌：在用户的 DSH 网页里直接放出来（不用打开唱歌页面）。用户想看歌词和画面，对话里的卡片上有「去唱歌」按钮。',
+    description: '放一首已经学会的歌：在用户的 DSH 网页里直接放出来（不用打开唱歌页面）。放的时候窗口右边有迷你播放条（可拖动、可收起），可以暂停 / 下一首 / 打开播放器。用户想看歌词和画面，对话里的卡片上有「去唱歌」按钮。',
     parameters: { song: { type: 'string', required: true, description: '歌库 id（singinglab_search 给的），或者歌名' } },
     output: text,
     async execute(args: { song?: string }) {
       const { library } = await rt();
       const want = String(args.song ?? '').trim();
       const songs = await library.list();
-      const hit = songs.find((s) => s.id === want) ?? songs.find((s) => s.title === want) ?? songs.find((s) => s.title.includes(want) || want.includes(s.title));
+      const hit = songs.find((s) => s.id === want) ?? songs.find((s) => s.title === want) ?? songs.find((s) => matchesSong(s, want));
       if (!hit) return `歌库里没有「${want}」。可以先用 singinglab_search 找、singinglab_learn 学。`;
       pushCommand({ type: 'play', songId: hit.id });
       return `在放《${hit.title}》。`;
@@ -205,7 +206,7 @@ export function apply(ctx: AgentContext): void {
     const { library } = await rt();
     const w = want.trim();
     const songs = await library.list();
-    return songs.find((s) => s.id === w) ?? songs.find((s) => s.title === w) ?? songs.find((s) => s.title.includes(w) || w.includes(s.title)) ?? null;
+    return songs.find((s) => s.id === w) ?? songs.find((s) => s.title === w) ?? songs.find((s) => matchesSong(s, w)) ?? null;
   };
   const pitch = async (want: string) => {
     await runtime.ready;
