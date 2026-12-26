@@ -6,6 +6,7 @@ export interface SceneMedia {
   fit: 'contain' | 'cover';
   lyrics: boolean;
   offset: number;
+  danmaku?: boolean;
 }
 
 export function biliSource(value: string) {
@@ -39,12 +40,22 @@ export function videoOffset(sec: number, online: boolean) {
   return online ? Math.round(n) : Math.round(n * 100) / 100;
 }
 
-export function playerUrl(value: string, time: number, playing: boolean) {
+const videoTime = (time: number) => String(Number.isFinite(time) ? Math.max(0, Math.floor(time)) : 0);
+
+/** 在官方页面互动。仅从规范化 BV、分 P 和进度构造地址。 */
+export function interactionUrl(value: string, time: number) {
+  const src = biliSource(value);
+  if (!src) return '';
+  return 'https://www.bilibili.com/video/' + src.id + '/?' +
+    new URLSearchParams({ p: String(src.page), t: videoTime(time), autoplay: '0' });
+}
+
+export function playerUrl(value: string, time: number, playing: boolean, danmaku = false) {
   const src = biliSource(value);
   if (!src) return '';
   const query = new URLSearchParams({
-    bvid: src.id, page: String(src.page), p: String(src.page), muted: '1', danmaku: '0',
-    autoplay: playing ? '1' : '0', t: String(Math.max(0, Math.floor(time))),
+    bvid: src.id, page: String(src.page), p: String(src.page), muted: '1', danmaku: danmaku ? '1' : '0',
+    autoplay: playing ? '1' : '0', t: videoTime(time),
   });
   return 'https://player.bilibili.com/player.html?' + query;
 }

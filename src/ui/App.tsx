@@ -86,7 +86,7 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       if (e.defaultPrevented || el?.closest('input, textarea, select, [role="slider"]') || el?.isContentEditable) return;
-      if (!document.querySelector('.sl-root') || document.querySelector('.sl-editor, .sl-lyric-dialog, .sl-display-dialog')) return;
+      if (!document.querySelector('.sl-root') || document.querySelector('.sl-editor, .sl-lyric-dialog, .sl-display-dialog, .sl-bili-dialog')) return;
       if (e.code === 'Space' && el?.closest('button')) return;
       if (e.code === 'Space') { e.preventDefault(); engine.toggle(); }
       else if (e.code === 'ArrowRight' && view === 'now') engine.seek(engine.time + 5);

@@ -1,9 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import { biliName, playerUrl, songVideo, videoOffset } from '../src/ui/media';
+import { biliName, interactionUrl, playerUrl, songVideo, videoOffset } from '../src/ui/media';
 
 describe('画面来源', () => {
   const bvid = 'BV1sK411o7CF';
   const source = 'https://www.bilibili.com/video/' + bvid + '/?p=3&share_source=copy_web';
+  it('弹幕开关只改变显示，不改变分 P、静音、播放和同步位置', () => {
+    const before = new URL(playerUrl(source, 12.9, true));
+    const after = new URL(playerUrl(source, 12.9, true, true));
+    expect(before.searchParams.get('danmaku')).toBe('0');
+    expect(after.searchParams.get('danmaku')).toBe('1');
+    before.searchParams.set('danmaku', '1');
+    expect(before.href).toBe(after.href);
+    expect(Object.fromEntries(after.searchParams)).toMatchObject({ bvid, p: '3', t: '12', muted: '1', autoplay: '1' });
+  });
+  it('互动地址仅使用官方域名、有效分 P 和当前时间', () => {
+    expect(interactionUrl(source, 54.9)).toBe('https://www.bilibili.com/video/' + bvid + '/?p=3&t=54&autoplay=0');
+    expect(interactionUrl('https://example.org/' + bvid + '?p=2&next=fake', NaN))
+      .toBe('https://www.bilibili.com/video/' + bvid + '/?p=2&t=0&autoplay=0');
+    expect(interactionUrl('javascript:void(0)', 2)).toBe('');
+    expect(interactionUrl(bvid + '?p=0', 2)).toBe('');
+  });
   it('重命名的歌和同源副本仍用学歌时的分 P，且不保存分享参数', () => {
     expect(songVideo({ source, id: 'copy-07261', bvid: null })).toBe(bvid + '?p=3');
     expect(biliName('分享视频 ' + source)).toBe(bvid + '?p=3');

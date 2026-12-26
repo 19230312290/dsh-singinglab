@@ -5,7 +5,7 @@ import type { SceneSpec } from './scene';
 import { SceneView } from './SceneView';
 import { Lyrics } from './Lyrics';
 import { Icon } from './icons';
-import { biliName, biliSource, localMedia, mediaStore, playerUrl, songVideo, videoOffset, type SceneMedia } from './media';
+import { biliName, biliSource, interactionUrl, localMedia, mediaStore, playerUrl, songVideo, videoOffset, type SceneMedia } from './media';
 import { backdropStyle } from './backdropStyle';
 
 function useBlobUrl(blob?: Blob) {
@@ -53,7 +53,7 @@ function LocalMV({ src, media, fail }: { src: string; media: SceneMedia; fail: (
 
 function BiliPlayer({ media }: { media: SceneMedia }) {
   const audio = getEngine().audio;
-  const makeUrl = () => playerUrl(media.name, audio.currentTime + media.offset, !audio.paused);
+  const makeUrl = () => playerUrl(media.name, audio.currentTime + media.offset, !audio.paused, media.danmaku);
   const [url, setUrl] = useState(makeUrl);
   useEffect(() => {
     let timer = 0;
@@ -66,8 +66,40 @@ function BiliPlayer({ media }: { media: SceneMedia }) {
     const events = ['pause', 'playing', 'seeked'];
     events.forEach(e => audio.addEventListener(e, update));
     return () => { clearTimeout(timer); events.forEach(e => audio.removeEventListener(e, update)); };
-  }, [audio, media.name, media.offset]);
-  return <iframe title="B 站视频" src={url} allow="autoplay; fullscreen" referrerPolicy="strict-origin-when-cross-origin" />;
+  }, [audio, media.name, media.offset, media.danmaku]);
+  return <iframe title="B 站视频" src={url} allow="autoplay" referrerPolicy="strict-origin-when-cross-origin"
+    sandbox="allow-scripts allow-same-origin" tabIndex={-1} aria-hidden="true" style={{ pointerEvents: 'none' }} />;
+}
+
+/** 播放页和设置预览共用同一首歌的播放状态。避免在跨域视频内误触原站链接。 */
+function VideoSwitch({ preview = false }: { preview?: boolean }) {
+  const engine = getEngine();
+  const playing = useSyncExternalStore(engine.subscribe, () => engine.state.playing);
+  const label = playing ? '暂停歌曲' : '随歌曲播放';
+  return <button type="button" className={playing ? 'sl-mv-toggle is-playing' : 'sl-mv-toggle'} aria-label={label} title={label} onClick={() => engine.toggle()}>
+    {preview ? <span className="sl-visual-play"><Icon name={playing ? 'pause' : 'play'} size={15} />{label}</span> :
+      <span key={String(playing)} className="sl-mv-indicator"><Icon name={playing ? 'pause' : 'play'} size={32} /></span>}
+  </button>;
+}
+
+function Interaction({ url, close }: { url: string; close: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const el = ref.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
+  return <dialog className="sl-bili-dialog" aria-label="B 站互动" ref={ref}
+    onKeyDown={e => e.stopPropagation()} onCancel={e => { e.preventDefault(); close(); }}>
+    <header>
+      <strong>B 站互动</strong>
+      <span>点赞、发弹幕需登录 B 站。页面打不开或无法登录时，可用浏览器打开。</span>
+      <a href={url} target="_blank" rel="noopener noreferrer">在浏览器打开 ↗</a>
+      <button onClick={close}><Icon name="close" size={16} />返回翻唱</button>
+    </header>
+    <iframe src={url} title="B 站原视频互动页" sandbox="allow-scripts allow-same-origin allow-forms"
+      referrerPolicy="strict-origin-when-cross-origin" />
+  </dialog>;
 }
 
 interface Props {
@@ -78,6 +110,9 @@ export function Backdrop({ active, song, spec, settings, close }: Props) {
   const url = useBlobUrl(active ? media?.blob : undefined);
   const [failed, setFailed] = useState(false);
   const [ready, setReady] = useState(false);
+  const [interaction, setInteraction] = useState('');
+  const [saving, setSaving] = useState(false);
+  useEffect(() => { if (!active) setInteraction(''); }, [active]);
   useEffect(() => {
     if (!song) return;
     let alive = true;
@@ -91,14 +126,38 @@ export function Backdrop({ active, song, spec, settings, close }: Props) {
     getEngine().notify('原画面打不开，请在「画面」里重新选择');
   };
   const custom = active && !failed && media && (media.kind === 'bili' || url);
+  const toggleDanmaku = async () => {
+    if (!song || media?.kind !== 'bili' || saving) return;
+    const next = { ...media, danmaku: !media.danmaku };
+    setSaving(true);
+    try {
+      await mediaStore(song.id, next);
+      setMedia(next);
+    } catch { getEngine().notify('弹幕设置未保存，请重试'); }
+    finally { setSaving(false); }
+  };
   return <>
     {custom && media ? <div className="sl-custom">
-      {media.kind === 'bili' ? <BiliPlayer media={media} /> :
+      {media.kind === 'bili' ? (!interaction && <BiliPlayer media={media} />) :
         media.kind === 'image' ? <img src={url} alt="" style={{ objectFit: media.fit }} onError={fail} /> :
         <LocalMV src={url} media={media} fail={fail} />}
+      {media.kind !== 'image' && <VideoSwitch />}
       {media.lyrics && <div className="sl-glass sl-custom-text"><Lyrics song={song} variant="glass" /></div>}
+      {media.kind === 'bili' && <div className="sl-mv-tools">
+        <button disabled={saving || settings} aria-pressed={!!media.danmaku} onClick={() => void toggleDanmaku()}>
+          {media.danmaku ? '隐藏弹幕' : '显示弹幕'}
+        </button>
+        <button title="在这里打开 B 站原视频，点赞或发送弹幕" onClick={() => {
+          const engine = getEngine();
+          const url = interactionUrl(media.name, engine.time + media.offset);
+          if (!url) return;
+          engine.audio.pause();
+          setInteraction(url);
+        }}>B 站互动</button>
+      </div>}
+      {interaction && <Interaction url={interaction} close={() => setInteraction('')} />}
     </div> : spec ? <SceneView spec={spec} song={song} /> : <div className="sl-scene sl-scene-missing" />}
-    {song && ready && settings && <DisplayDialog song={song} spec={spec} initial={media} close={close} apply={next => {
+    {song && ready && settings && !saving && <DisplayDialog song={song} spec={spec} initial={media} close={close} apply={next => {
       setFailed(false); setMedia(next); close();
     }} />}
   </>;
@@ -147,12 +206,11 @@ function DisplayDialog({ song, spec, initial, close, apply }: {
   const [busy, setBusy] = useState<'正在读取文件…' | '正在保存…' | ''>('');
   const [error, setError] = useState('');
   const engine = getEngine();
-  const playing = useSyncExternalStore(engine.subscribe, () => engine.state.playing);
   const url = useBlobUrl(mode === 'local' ? local?.blob : undefined);
   const source = biliName(link.trim() || original);
   const remote = biliSource(source);
   const next: SceneMedia | null = mode === 'scene' ? null : mode === 'local' ? local : source ? {
-    kind: 'bili', name: source, fit: 'contain',
+    kind: 'bili', name: source, fit: 'contain', danmaku: bili?.danmaku ?? false,
     lyrics: bili?.lyrics ?? false, offset: bili?.name === source ? videoOffset(bili.offset, true) : 0,
   } : null;
   const update = (m: SceneMedia) => m.kind === 'bili' ? setBili(m) : setLocal(m);
@@ -221,11 +279,9 @@ function DisplayDialog({ song, spec, initial, close, apply }: {
             {local.kind === 'image'
               ? <img src={url} style={{ objectFit: local.fit }} alt="图片预览" onError={() => setError('图片打不开，请重新选择。')} />
               : <LocalMV src={url} media={local} fail={() => setError('视频打不开，请重新选择。')} />}
-            {local.kind === 'video' && <button className="sl-visual-play" onClick={() => engine.toggle()}>
-              <Icon name={playing ? 'pause' : 'play'} size={15} />{playing ? '暂停歌曲' : '随歌曲播放'}
-            </button>}
+            {local.kind === 'video' && <VideoSwitch preview />}
           </>)}
-        {mode === 'bili' && (preview && next ? <BiliPlayer media={next} /> :
+        {mode === 'bili' && (preview && next ? <><BiliPlayer media={next} /><VideoSwitch preview /></> :
           <div className="sl-visual-poster">
             <span>{!remote ? 'B 站视频' : (source === original ? '学歌时用的视频' : '已选视频') + ' · 第 ' + remote.page + ' P'}</span>
             <strong>{!remote ? '粘贴视频链接或 BV 号' : source === original ? song.sourceTitle || song.title : remote.id}</strong>
@@ -261,7 +317,7 @@ function DisplayDialog({ song, spec, initial, close, apply }: {
           {preview && <button onClick={() => setPreview(false)}>关闭预览</button>}
         </div>
         <div className="sl-modal-sub">{!remote && link.trim() ? '没找到有效视频，请检查 BV 号和分 P，短链接请先在浏览器打开。'
-          : '视频会联网静音播放。跳转可能有延迟，播放受限时可换本地 MV。'}</div>
+          : '点画面暂停或继续。点赞、发弹幕请点播放页的「B 站互动」。视频静音，跳转可能稍有延迟。'}</div>
       </>}
       {next && next.kind !== 'image' && <VideoTiming key={mode + next.name} media={next} update={update} />}
       {next && <label className="sl-visual-row sl-visual-toggle">

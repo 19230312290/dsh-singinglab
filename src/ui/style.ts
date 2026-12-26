@@ -38,7 +38,35 @@ export const CSS = `
 .sl-custom { position: absolute; inset: 0; background: #070a12; }
 .sl-custom > :is(video, img, iframe) { width: 100%; height: 100%; border: 0; display: block; }
 .sl-custom .sl-custom-text { left: 6%; width: min(88%, 510px); height: 46%; top: 10%; text-shadow: 0 2px 10px #000c; }
-.sl-now.is-idle:has(iframe) .sl-back, .sl-now.is-idle:has(iframe) .sl-card { opacity: 1; pointer-events: auto; transform: none; cursor: auto; }
+.sl-root .sl-mv-toggle { position: absolute; inset: 0; width: 100%; height: 100%; display: grid; place-items: center; touch-action: manipulation; }
+.sl-root .sl-mv-toggle:focus-visible { outline: 3px solid #8bcaff; outline-offset: -4px; }
+.sl-mv-indicator { display: grid; place-items: center; color: white; background: #0c162acf; width: 66px; height: 66px;
+  border: 1px solid #ffffff42; border-radius: 50%; box-shadow: 0 4px 30px #0004; pointer-events: none; }
+.sl-mv-toggle.is-playing .sl-mv-indicator { opacity: 0; }
+.sl-mv-toggle.is-playing:focus-visible .sl-mv-indicator { opacity: 1; }
+.sl-custom:has(.sl-mv-toggle) .sl-custom-text { pointer-events: none; }
+.sl-custom:has(.sl-mv-toggle) .sl-custom-text :is(.sl-word, .sl-lyrics-add) { pointer-events: auto; }
+.sl-mv-tools { position: absolute; z-index: 2; top: 16px; left: 66px; height: 40px; padding: 3px; display: flex; align-items: center;
+  background: #101a30dc; color: #fff; border-radius: 24px; border: 1px solid #ffffff38; font-size: 13px; transition: opacity .25s; }
+.sl-mv-tools button { padding: 0 11px; border-radius: 20px; height: 100%; white-space: nowrap; }
+.sl-mv-tools button[aria-pressed=true] { background: #294f84; color: #dbebff; }
+.sl-mv-tools button:hover, .sl-bili-dialog button:hover { background: #42649b; }
+.sl-now.is-idle .sl-mv-tools:not(:hover,:focus-within) { opacity: 0; pointer-events: none; }
+.sl-now.is-idle .sl-mv-toggle { cursor: none; }
+@container (max-width: 640px) {
+  .sl-now:has(.sl-card):not(.is-list) .sl-mv-indicator { position: absolute; top: 26%; transform: translateY(-50%); width: 52px; height: 52px; }
+}
+@container (max-width: 345px) { .sl-mv-tools button { padding-inline: 6px; font-size: 12px; } }
+.sl-root .sl-bili-dialog { margin: auto; padding: 0; width: min(96vw, 1580px); height: 94dvh; max-height: calc(100dvh - 16px);
+  max-width: calc(100vw - 16px); background: #111d32; border: 1px solid #ffffff38; color: white; border-radius: 16px; overflow: hidden; }
+.sl-bili-dialog[open] { display: flex; flex-direction: column; }
+.sl-bili-dialog::backdrop { background: #030714cc; }
+.sl-bili-dialog header { padding: 10px 14px; display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; font-size: 13px; }
+.sl-bili-dialog strong { font-size: 15px; }
+.sl-bili-dialog header span { color: #c0cde3; flex: 1 1 240px; }
+.sl-bili-dialog a { color: #abd7ff; margin-left: auto; text-decoration: none; }
+.sl-bili-dialog button { display: inline-flex; align-items: center; gap: 5px; background: #304f83; padding: 8px 12px; border-radius: 10px; }
+.sl-bili-dialog iframe { flex: 1; min-height: 0; width: 100%; border: none; background: white; }
 .sl-root .sl-display-dialog { color: var(--ink); background: #f5f9ff; font-size: 14px; width: min(430px, calc(100% - 24px));
   padding: 16px 22px 22px; border: 0; line-height: 1.6; margin: auto; }
 .sl-root.sl-theme-night .sl-display-dialog { background: #131f40; color-scheme: dark; }
@@ -241,6 +269,12 @@ export const CSS = `
 .sl-overlay > * { pointer-events: auto; }
 /* 播放页：右边是歌单抽屉和控制卡片，学歌的药丸放到左上角，挨着返回键 */
 .sl-root.sl-view-now .sl-overlay { right: auto; left: 66px; justify-content: flex-start; }
+.sl-root.sl-view-now:has(.sl-mv-tools) .sl-overlay { left: 260px; }
+@container (max-width: 670px) {
+  .sl-root.sl-view-now:has(.sl-mv-tools) .sl-overlay { top: 64px; left: 18px; }
+}
+body:has(.sl-view-now .sl-mv-tools) .sl-toast { top: calc(var(--dsh-frame-overlay-top, 18px) + 52px); }
+body:has(.sl-view-now .sl-mv-tools):has(.sl-view-now .sl-pill) .sl-toast { top: calc(var(--dsh-frame-overlay-top, 18px) + 96px); }
 .sl-root.sl-view-now .sl-learnlist { right: auto; left: 0; }
 .sl-root:has(.sl-view-now) .sl-overlay, .sl-root.sl-view-now:has(.sl-now.is-idle) .sl-overlay { transition: opacity .8s; }
 .sl-root.sl-view-now:has(.sl-now.is-idle) .sl-overlay { opacity: 0; pointer-events: none; }
