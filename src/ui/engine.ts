@@ -333,6 +333,12 @@ class Engine {
     void this.load(id, true);
   }
 
+  /** 同时取消尚未完成的加载所预约的自动播放。 */
+  pause(): void {
+    this.playOnLoad = false;
+    this.audio.pause();
+  }
+
   toggle(): void {
     if (this.state.loading) { this.playOnLoad = !this.playOnLoad; return; }
     if (!this.audioUrl && this.state.queue[this.state.index]) {

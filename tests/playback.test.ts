@@ -81,6 +81,19 @@ it('does not reuse a pending seek when changing songs', async () => {
   URL.revokeObjectURL(audio.src);
 });
 
+it('opening an interaction while the track is still loading cancels autoplay', async () => {
+  const { e, audio } = await setup();
+  const loaded = e.playSong('A', ['A']);
+  expect(e.state.loading).toBe(true);
+  e.pause();
+  await loaded;
+  expect(audio.paused).toBe(true);
+  expect(e.state.playing).toBe(false);
+  e.toggle();
+  expect(audio.paused).toBe(false);
+  URL.revokeObjectURL(audio.src);
+});
+
 it('shows the global pause dock while the singing panel is closed, and hides it inside the panel', async () => {
   const { e, audio } = await setup();
   // 还没放歌：即使不在唱歌页面也不显示

@@ -7,6 +7,7 @@ import { Lyrics } from './Lyrics';
 import { Icon } from './icons';
 import { biliName, biliSource, interactionUrl, localMedia, mediaStore, playerUrl, songVideo, videoOffset, type SceneMedia } from './media';
 import { backdropStyle } from './backdropStyle';
+import { BiliInteraction } from './BiliInteraction';
 
 function useBlobUrl(blob?: Blob) {
   const [file, setFile] = useState<{ blob: Blob; url: string } | null>(null);
@@ -53,21 +54,25 @@ function LocalMV({ src, media, fail }: { src: string; media: SceneMedia; fail: (
 
 function BiliPlayer({ media }: { media: SceneMedia }) {
   const audio = getEngine().audio;
-  const makeUrl = () => playerUrl(media.name, audio.currentTime + media.offset, !audio.paused, media.danmaku);
+  const makeUrl = () => playerUrl(media.name, audio.currentTime + media.offset,
+    !audio.paused && !audio.seeking && !audio.ended && audio.readyState >= 3, media.danmaku);
   const [url, setUrl] = useState(makeUrl);
   useEffect(() => {
-    let timer = 0;
-    // 跨域播放器不暴露精确时钟。仅在暂停、继续、跳转后按官方参数重新定位。
-    const update = () => {
-      clearTimeout(timer);
-      timer = window.setTimeout(() => setUrl(makeUrl()), 180);
+    // 跨域播放器没有暂停 API。立即移除还在跑的页面，不能等新地址加载完才停。
+    const update = (event?: Event) => {
+      if (event && ['seeking', 'waiting', 'emptied', 'error'].includes(event.type)) {
+        setUrl('');
+      } else {
+        setUrl(makeUrl());
+      }
     };
     update();
-    const events = ['pause', 'playing', 'seeked'];
+    const events = ['pause', 'playing', 'seeking', 'seeked', 'waiting', 'ended', 'emptied', 'error'];
     events.forEach(e => audio.addEventListener(e, update));
-    return () => { clearTimeout(timer); events.forEach(e => audio.removeEventListener(e, update)); };
+    return () => events.forEach(e => audio.removeEventListener(e, update));
   }, [audio, media.name, media.offset, media.danmaku]);
-  return <iframe title="B 站视频" src={url} allow="autoplay" referrerPolicy="strict-origin-when-cross-origin"
+  if (!url) return null;
+  return <iframe key={url} title="B 站视频" src={url} allow="autoplay" referrerPolicy="strict-origin-when-cross-origin"
     sandbox="allow-scripts allow-same-origin" tabIndex={-1} aria-hidden="true" style={{ pointerEvents: 'none' }} />;
 }
 
@@ -80,26 +85,6 @@ function VideoSwitch({ preview = false }: { preview?: boolean }) {
     {preview ? <span className="sl-visual-play"><Icon name={playing ? 'pause' : 'play'} size={15} />{label}</span> :
       <span key={String(playing)} className="sl-mv-indicator"><Icon name={playing ? 'pause' : 'play'} size={32} /></span>}
   </button>;
-}
-
-function Interaction({ url, close }: { url: string; close: () => void }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const el = ref.current!;
-    el.showModal();
-    return () => el.close();
-  }, []);
-  return <dialog className="sl-bili-dialog" aria-label="B 站互动" ref={ref}
-    onKeyDown={e => e.stopPropagation()} onCancel={e => { e.preventDefault(); close(); }}>
-    <header>
-      <strong>B 站互动</strong>
-      <span>点赞、发弹幕需登录 B 站。页面打不开或无法登录时，可用浏览器打开。</span>
-      <a href={url} target="_blank" rel="noopener noreferrer">在浏览器打开 ↗</a>
-      <button onClick={close}><Icon name="close" size={16} />返回翻唱</button>
-    </header>
-    <iframe src={url} title="B 站原视频互动页" sandbox="allow-scripts allow-same-origin allow-forms"
-      referrerPolicy="strict-origin-when-cross-origin" />
-  </dialog>;
 }
 
 interface Props {
@@ -151,11 +136,11 @@ export function Backdrop({ active, song, spec, settings, close }: Props) {
           const engine = getEngine();
           const url = interactionUrl(media.name, engine.time + media.offset);
           if (!url) return;
-          engine.audio.pause();
+          engine.pause();
           setInteraction(url);
         }}>B 站互动</button>
       </div>}
-      {interaction && <Interaction url={interaction} close={() => setInteraction('')} />}
+      {interaction && <BiliInteraction url={interaction} close={() => setInteraction('')} />}
     </div> : spec ? <SceneView spec={spec} song={song} /> : <div className="sl-scene sl-scene-missing" />}
     {song && ready && settings && !saving && <DisplayDialog song={song} spec={spec} initial={media} close={close} apply={next => {
       setFailed(false); setMedia(next); close();

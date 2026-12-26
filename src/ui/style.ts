@@ -67,6 +67,10 @@ export const CSS = `
 .sl-bili-dialog a { color: #abd7ff; margin-left: auto; text-decoration: none; }
 .sl-bili-dialog button { display: inline-flex; align-items: center; gap: 5px; background: #304f83; padding: 8px 12px; border-radius: 10px; }
 .sl-bili-dialog iframe { flex: 1; min-height: 0; width: 100%; border: none; background: white; }
+.sl-bili-guest, .sl-bili-guest webview { display: flex; flex: 1 1 auto; width: 100%; min-height: 0; -webkit-app-region: no-drag; }
+.sl-bili-guest webview { height: 100%; background: white; }
+.sl-bili-status { padding: 10px 14px; background: #1d304d; font-size: 13px; }
+.sl-bili-status button { margin-left: 10px; }
 .sl-root .sl-display-dialog { color: var(--ink); background: #f5f9ff; font-size: 14px; width: min(430px, calc(100% - 24px));
   padding: 16px 22px 22px; border: 0; line-height: 1.6; margin: auto; }
 .sl-root.sl-theme-night .sl-display-dialog { background: #131f40; color-scheme: dark; }
