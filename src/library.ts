@@ -32,6 +32,9 @@ export interface SongSummary {
   learnedAt: number;
   alias?: string;
   sourceTitle?: string;
+  voice?: string;
+  vocalRoute?: 'lead' | 'vocals' | 'acapella';
+  preciseSeparation?: boolean;
 }
 
 /** 播放一首歌时页面要的全部数据 */
@@ -57,6 +60,9 @@ function summarize(id: string, d: any, learnedAt: number): SongDetail {
     title: String(d.title ?? id),
     artist: String(d.artist ?? ''),
     sourceTitle: String(d.sourceTitle ?? ''),
+    voice: typeof d.voice === 'string' ? d.voice : undefined,
+    vocalRoute: d.vocalRoute,
+    preciseSeparation: d.preciseSeparation,
     who: String(d.who ?? ''),
     durationSec: Number(d.durationSec) || 0,
     bvid: bvidOf(id, source),
@@ -73,6 +79,7 @@ function summarize(id: string, d: any, learnedAt: number): SongDetail {
 }
 
 const brief = (s: SongDetail): SongSummary => ({
+  voice: s.voice, vocalRoute: s.vocalRoute, preciseSeparation: s.preciseSeparation,
   id: s.id, title: s.title, artist: s.artist, who: s.who, durationSec: s.durationSec,
   alias: s.alias, sourceTitle: s.sourceTitle, bvid: s.bvid, hasLyrics: s.hasLyrics, keyShift: s.keyShift, learnedAt: s.learnedAt,
 });

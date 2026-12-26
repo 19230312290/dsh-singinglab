@@ -16,10 +16,15 @@ import { organizeNewSong } from './organize';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { Bili } from './bili';
+import type { SourceMode, Take } from './studio';
 
 export type JobState = 'queued' | 'running' | 'done' | 'failed';
 
 export interface Job {
+  take?: Take;
+  sourceMode?: SourceMode;
+  vocalRoute?: 'lead' | 'vocals' | 'acapella';
+  preciseSeparation?: boolean;
   id: string;
   bvid: string;
   page: number;
@@ -45,6 +50,8 @@ export interface Job {
 }
 
 export interface LearnRequest {
+  take?: Take;
+  sourceMode?: SourceMode;
   bvid: string;
   page?: number;
   title: string;
@@ -63,9 +70,9 @@ export interface LearnerOptions {
   script: string;
   maxSec(): number;
   /** 学歌还缺什么（环境没装、模型没下、没有声音……）；null = 能学 */
-  check(): Promise<string | null>;
+  check(take?: Take): Promise<string | null>;
   /** 学这一首用什么跑：配方模式现生成配置写进 out；手动模式用设置里填的 Python 和 sing.json */
-  plan(out: string): Promise<Plan>;
+  plan(out: string, take?: Take): Promise<Plan>;
   onChange(): void;
 }
 
@@ -155,12 +162,16 @@ export class Learner {
     const id = `${req.bvid}-p${page}`;
     const active = this.jobs.find((j) => j.id === id && (j.state === 'queued' || j.state === 'running'));
     if (active) {
+      if (req.take?.voice !== active.take?.voice || req.sourceMode !== active.sourceMode) {
+        throw new Error('这首正在用其他设置学唱，请先在学歌记录里取消或等它唱完');
+      }
       if (req.autoplay) active.autoplay = true;
       if (req.session) active.session = req.session;
       return active;
     }
     this.jobs = this.jobs.filter((j) => j.id !== id);
     const job: Job = {
+      take: req.take, sourceMode: req.sourceMode,
       id, bvid: req.bvid, page, title: req.title.trim().slice(0, 60) || req.bvid, artist: (req.artist ?? '').trim().slice(0, 40), who: '', cover: '',
       state: 'queued', label: '排队中', progress: 0, autoplay: req.autoplay ?? true, ...(req.session ? { session: req.session } : {}), ...(req.relearn ? { relearn: true } : {}), queuedAt: Date.now(),
     };
@@ -220,7 +231,7 @@ export class Learner {
   }
 
   private async work(job: Job): Promise<void> {
-    const lack = await this.options.check();
+    const lack = await this.options.check(job.take);
     if (lack) throw new Error(lack);
     if (!validId(job.id) || !/^BV[0-9A-Za-z]{10}-p[1-9]\d*$/.test(job.id)) throw new Error('视频编号或分 P 无效');
     const library = new Library([this.options.songsDir]);
@@ -229,7 +240,10 @@ export class Learner {
     const final = previous ? dirname(previous) : join(this.options.songsDir, job.id);
     if (lstatSync(final, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('歌曲目录不能是链接');
     if (!learned && existsSync(join(final, 'song.json'))) throw new Error('已有同名目录，请确认成品名为 mix.mp3 或只保留一个 MP3');
-    if (learned && !job.relearn) return; // 已经学会了
+    if (learned && !job.relearn) {
+      if (job.take || job.sourceMode) throw new Error('歌库已有这首，请在播放页用「换声」试听，或明确选择重学');
+      return;
+    }
     // 重学：先学到旁边的 .relearn-<id>（歌库不列点开头的目录），学成了再换掉旧的；没学成旧的还在
     const out = learned ? mkdtempSync(join(this.options.songsDir, `.relearn-${job.id}-`)) : final;
     try {
@@ -269,13 +283,14 @@ export class Learner {
       await pipeline(Readable.fromWeb(res.body as import('node:stream/web').ReadableStream), createWriteStream(`${audio}.part`));
       renameSync(`${audio}.part`, audio);
     }
-    this.patch(job, { progress: 3 / TOTAL, label: STEPS[1].label });
+    this.patch(job, { progress: 3 / TOTAL, label: job.sourceMode === 'acapella' ? '准备清唱人声' : STEPS[1].label });
     const meta = { title: job.title, artist: job.artist, source: `https://www.bilibili.com/video/${job.bvid}?p=${part.page}`, who: info.up };
-    const plan = await this.options.plan(out);
-    if (plan.remote) await this.prepareRemote(job, out, audio, { ...meta, source_title: info.title }, plan, maxSec);
+    const plan = await this.options.plan(out, job.take);
+    if (plan.remote) await this.prepareRemote(job, out, audio, { ...meta, source_title: info.title, source_mode: job.sourceMode }, plan, maxSec);
     else {
       await this.runPrepare(job, plan.python, [this.options.script, '--config', plan.config, '--audio', audio, '--out', out,
-        '--title', meta.title, '--artist', meta.artist, '--source', meta.source, `--source-title=${info.title}`, '--who', meta.who, '--max-sec', String(maxSec),
+        `--title=${meta.title}`, `--artist=${meta.artist}`, `--source=${meta.source}`, `--source-title=${info.title}`, `--who=${meta.who}`, '--max-sec', String(maxSec),
+        ...(!job.take && job.sourceMode ? [`--source-mode=${job.sourceMode}`] : []),
         ...(plan.key !== null ? ['--key', String(plan.key)] : [])], plan.env);
     }
     rmSync(audio, { force: true });
@@ -335,7 +350,10 @@ export class Learner {
         buffer = lines.pop() ?? '';
         for (const raw of lines) {
           try {
-            const line = JSON.parse(raw) as { step?: string; state?: string; reason?: string };
+            const line = JSON.parse(raw) as { step?: string; state?: string; reason?: string; vocalRoute?: Job['vocalRoute']; preciseSeparation?: boolean };
+            if (line.step === 'source' && line.state === 'done') {
+              this.patch(job, { vocalRoute: line.vocalRoute, preciseSeparation: line.preciseSeparation });
+            }
             if (line.state === 'failed') reason = line.reason ?? '';
             const p = stepProgress(line);
             if (p) this.patch(job, p);

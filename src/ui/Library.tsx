@@ -1,6 +1,6 @@
 /** 歌库：搜索、排序、封面网格；底下一条迷你播放条，点它回到正在播放。 */
 
-import React, { useDeferredValue, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { matchesSong } from '../search';
 import { api, type Hit, type SongSummary } from './api';
 import { getEngine } from './engine';
@@ -137,18 +137,52 @@ function LearnConfirm({ hit, onClose }: { hit: Hit; onClose: () => void }) {
   const engine = getEngine();
   const [title, setTitle] = useState(hit.guess);
   const [artist, setArtist] = useState('');
+  const [studio, setStudio] = useState<Awaited<ReturnType<typeof api.setup>>>();
+  const [voice, setVoice] = useState('');
+  const [sourceMode, setSource] = useState<'auto' | 'mix' | 'acapella'>('auto');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const prev = engine.state.songs.find(x => x.id === `${hit.bvid}-p${hit.page}`);
+  useEffect(() => {
+    let live = true;
+    api.setup().then(s => {
+      if (live) { setStudio(s); setVoice(s.mode === 'recipe' ? s.voice ?? '' : ''); }
+    }).catch(() => live && setError('读不到角色设置，请关闭后重试。'));
+    return () => { live = false; };
+  }, []);
+  const start = async () => {
+    setBusy(true);
+    const ok = await engine.learn({ bvid: hit.bvid, page: hit.page, title: title.trim(), artist: artist.trim(), voiceId: voice || undefined, sourceMode, relearn: !!prev });
+    setBusy(false);
+    if (ok) onClose();
+    else setError(engine.state.toast?.text ?? '暂时无法开始学歌');
+  };
   return (
     <div className="sl-modal" onClick={onClose}>
-      <div className="sl-modal-card" onClick={(e) => e.stopPropagation()}>
-        <img className="sl-modal-cover" src={api.imgUrl(hit.cover)} alt="" />
-        <div className="sl-modal-title">让她学这首</div>
-        <div className="sl-modal-sub">{hit.title} · {hit.up}</div>
+      <div className="sl-modal-card sl-learn-confirm" role="dialog" aria-label="翻唱设置" onClick={(e) => e.stopPropagation()}>
+        <div className="sl-take-head"><img src={api.imgUrl(hit.cover)} alt="" />
+          <div><div className="sl-modal-title">{prev ? '重新翻唱' : '谁来唱这首？'}</div>
+          <div className="sl-modal-sub">{hit.title} · {hit.up}</div></div>
+        </div>
         <label className="sl-field"><span>歌名</span><input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="对歌词要用，写准一点" autoFocus /></label>
         <label className="sl-field"><span>歌手</span><input value={artist} onChange={(e) => setArtist(e.target.value)} placeholder="可以不填" /></label>
+        {studio?.mode === 'recipe' && <label className="sl-field"><span>角色</span>
+          <select aria-label="演唱角色" value={voice} onChange={e => setVoice(e.target.value)}>
+            {!voice && <option value="">请先选择角色</option>}
+            {studio.voices.map(v => <option key={v.id} value={v.id}>{v.name}{v.id === studio.voice ? '（默认）' : ''}</option>)}
+          </select>
+        </label>}
+        <div className="sl-seg sl-source-options">{([['auto', '自动判断'], ['mix', '有伴奏'], ['acapella', '纯清唱']] as const).map(([value, text]) =>
+          <button key={value} aria-pressed={sourceMode === value} className={sourceMode === value ? 'is-on' : ''} onClick={() => setSource(value)}>{text}</button>)}</div>
+        <div className="sl-studio-sub">{sourceMode === 'acapella' ? '直接给人声换音色，跳过分离。仅适合没有伴奏的录音。'
+          : (sourceMode === 'auto' ? '检测到清唱会跳过和声分离。' : '提取主唱，保留伴奏。') +
+            (studio?.mode === 'recipe' ? (!studio.recipe.use.karaoke ? '当前配方不拆和声。' : studio.preciseSeparation ? '精细分离已开启。' : '精细分离已关闭。') : '')}</div>
+        {prev && <div className="sl-save-error">学成后将替换歌库里的版本和修音记录。只想换角色，可以在播放页点「换声」试听。</div>}
+        {error && <div role="alert" className="sl-save-error">{error}</div>}
         <div className="sl-modal-actions">
-          <button className="sl-btn" onClick={onClose}>算了</button>
-          <button className="sl-btn sl-btn-primary" disabled={!title.trim()} onClick={() => { void engine.learn({ bvid: hit.bvid, page: hit.page, title: title.trim(), artist: artist.trim() }); onClose(); }}>
-            开始学（学会了就唱给你听）
+          <button className="sl-btn" onClick={onClose}>取消</button>
+          <button className="sl-btn sl-btn-primary" disabled={!title.trim() || !studio || busy} onClick={() => void start()}>
+            {busy ? '正在提交…' : prev ? '重学并替换' : '开始翻唱'}
           </button>
         </div>
       </div>
@@ -187,7 +221,8 @@ function BiliResults({ result, onClose, onPick, onOpen }: { onOpen: () => void; 
               <div className="sl-card-title" title={h.title}>{h.title}</div>
               <div className="sl-card-sub">{h.up}</div>
               {state === 'learned'
-                ? <button className="sl-btn sl-hit-btn" onClick={() => { void engine.playSong(id); onOpen(); }}><Icon name="play" size={15} /> 她会唱，听听</button>
+                ? <div className="sl-hit-again"><button className="sl-btn sl-hit-btn" onClick={() => { void engine.playSong(id); onOpen(); }}><Icon name="play" size={15} /> 播放</button>
+                    <button className="sl-btn sl-hit-btn" onClick={() => onPick(h)}>重学</button></div>
                 : state === 'learning'
                   ? <button className="sl-btn sl-hit-btn" disabled>正在学……</button>
                   : <button className="sl-btn sl-btn-primary sl-hit-btn" onClick={() => onPick(h)}><Icon name="note" size={15} /> 学这首</button>}
@@ -211,7 +246,7 @@ function Card({ song, active, playing, onPlay }: { song: SongSummary; active: bo
         {!song.hasLyrics ? <span className="sl-card-tag">无歌词</span> : null}
       </div>
       <div className="sl-card-title">{song.title}</div>
-      <div className="sl-card-sub" title={song.alias}>{[song.artist, song.who].filter(Boolean).join(' · ') || song.alias || ' '}</div>
+      <div className="sl-card-sub" title={song.alias}>{[song.voice, song.vocalRoute === 'acapella' ? '清唱' : '', song.artist, song.who].filter(Boolean).join(' · ') || song.alias || ' '}</div>
     </button>
   );
 }

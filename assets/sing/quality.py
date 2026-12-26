@@ -15,8 +15,28 @@ from pathlib import Path
 
 import librosa
 import numpy as np
+import soundfile as sf
 
 HOP = 1600  # 16 kHz 下 100 ms
+
+
+def is_acapella(mix: Path, vocals: Path) -> bool:
+    """人声分离后几乎没剩伴奏才自动走清唱。分段检查，避免抹掉很短的间奏。"""
+    power, residual = [], []
+    with sf.SoundFile(mix) as song, sf.SoundFile(vocals) as voice:
+        if (song.frames, song.samplerate, song.channels) != (voice.frames, voice.samplerate, voice.channels):
+            return False
+        for block in song.blocks(blocksize=song.samplerate // 2, dtype="float32"):
+            rest = block - voice.read(len(block), dtype="float32")
+            power.append(np.sum(block ** 2, dtype=np.float64))
+            residual.append(np.sum(rest ** 2, dtype=np.float64))
+    if not power or not np.isfinite([power, residual]).all():
+        return False
+    power, residual = np.asarray(power), np.asarray(residual)
+    # 总残差至少低 24 dB，且每半秒有实质音量的片段都至少低 12 dB。
+    active = power > power.max() * .001
+    return bool(active.any() and residual.sum() < power.sum() * 10 ** (-2.4)
+                and np.all(residual[active] < power[active] * 10 ** (-1.2)))
 
 
 def level_db(path: Path) -> np.ndarray:
@@ -38,10 +58,11 @@ def measure(work: Path, f0: np.ndarray | None) -> dict:
         lost = (lead - voc[:len(lead)])[singing] < -10
         out["leadLost"] = round(float(lost.mean()), 3) if len(lost) else 0.0
     if f0 is not None:
-        voiced = f0 > 0  # 10 ms 一帧 → 每 10 帧并成 100 ms，过半有音高算这一格测到了
+        voiced = np.isfinite(f0) & (f0 > 0)  # 10 ms 一帧 → 每 10 帧并成 100 ms，过半有音高算这一格测到了
         m = min(len(voiced) // 10, n)
         cover = voiced[:m * 10].reshape(m, 10).mean(1) > 0.5
         out["pitchCover"] = round(float(cover[sing[:m]].mean()), 3) if sing[:m].any() else 0.0
+        out["pitchedSec"] = float((cover & sing[:m]).sum()) / 10
     return out
 
 
@@ -55,10 +76,14 @@ MAX_LEAD_LOST = 0.6
 MIN_PITCH_COVER = 0.3
 
 
-def verdict(m: dict, duration_sec: float) -> str | None:
+def verdict(m: dict, duration_sec: float, *, acapella=False) -> str | None:
     """学崩了就返回一句直白的原因（交给她说），没崩返回 None"""
     share = m["singingSec"] / max(duration_sec, 1)
-    if share < MIN_SING_SHARE:
+    if acapella:
+        # 录音常带停顿、长开场。按有声音高的实际时长检查，不能仅凭原音非空就放行。
+        if m["singingSec"] < .3 or m.get("pitchedSec", 0) < min(2, max(.3, duration_sec * .02)):
+            return "清唱中能听清音高的部分太短，请换一段人声清楚的录音"
+    elif share < MIN_SING_SHARE:
         return f"人声和伴奏没分开，分出来的人声只占整首的 {share:.0%}，学出来大部分是走样的"
     if m.get("leadLost", 0) > MAX_LEAD_LOST:
         return "拆主唱时几乎整首都被当成了和声（多半是合唱或叠唱），没有主唱可以学"

@@ -1,13 +1,46 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { constants } from 'node:fs';
+import { lstat, mkdir, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, extname, join } from 'node:path';
 import { validId, type Library } from './library';
-import { parseLyrics } from './lyricsText';
+import { decodeLyrics, LYRICS_BYTES, parseLyrics } from './lyricsText';
 
 type Route = (path: string, methods: string[], fetch: (request: Request) => Promise<Response>) => void;
 type Import = { text: string; shiftSec: number };
 const reply = (body: object, status = 200) =>
   Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
+
+/** 只找本曲音频的同名歌词。文件路径由歌库决定，点击导入才读取正文。 */
+async function sidecar(library: Library, id: string) {
+  const audio = await library.audioPath(id);
+  if (!audio) return null;
+  const stem = basename(audio, extname(audio));
+  const dir = dirname(audio);
+  if (!(await lstat(dir)).isDirectory()) return null;
+  const files = await readdir(dir, { withFileTypes: true });
+  for (const ext of ['.lrc', '.srt', '.vtt', '.bcc', '.txt']) {
+    const file = files.find(f => f.isFile() && basename(f.name, extname(f.name)) === stem &&
+      extname(f.name).toLowerCase() === ext);
+    if (!file) continue;
+    const path = join(dir, file.name);
+    const info = await lstat(path);
+    if (info.isFile() && info.size > 0 && info.size <= LYRICS_BYTES) return { name: file.name, path, info };
+  }
+  return null;
+}
+
+async function readSidecar(file: NonNullable<Awaited<ReturnType<typeof sidecar>>>) {
+  const handle = await open(file.path, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.dev !== file.info.dev || info.ino !== file.info.ino || info.size > LYRICS_BYTES)
+      throw new Error('文件已变更');
+    const bytes = Buffer.alloc(info.size + 1);
+    const { bytesRead } = await handle.read(bytes);
+    if (bytesRead !== info.size) throw new Error('文件已变更');
+    return decodeLyrics(bytes.subarray(0, bytesRead));
+  } finally { await handle.close(); }
+}
 
 /** 导入内容单独存放，重学、修音不会覆盖它；移除导入即可恢复歌曲自带的歌词。 */
 export function registerLyricsImport(route: Route, dataDir: string, library: Library) {
@@ -28,11 +61,25 @@ export function registerLyricsImport(route: Route, dataDir: string, library: Lib
     catch { return null; } // 损坏或歌曲时长发生变化时仍能打开原歌。
   }
   route('/api/dsh-singinglab/lyrics', ['GET', 'POST'], async request => {
-    const id = new URL(request.url).searchParams.get('id');
+    const query = new URL(request.url).searchParams;
+    const id = query.get('id');
     if (!validId(id)) return reply({ ok: false, error: '无效歌曲' }, 400);
     const song = await library.detail(id);
     if (!song) return reply({ ok: false, error: '歌库里没有这首歌' }, 404);
-    if (request.method === 'GET') return reply({ ok: true, imported: await load(id) });
+    if (request.method === 'GET') {
+      if (query.has('sidecar')) {
+        const file = await sidecar(library, id).catch(() => null);
+        if (!file || file.name !== query.get('sidecar')) return reply({ ok: false, error: '同名歌词已变更，请重新选择文件' }, 404);
+        try { return reply({ ok: true, text: await readSidecar(file) }); }
+        catch { return reply({ ok: false, error: '无法读取同名歌词，请选择 UTF-8 或 UTF-16 歌词文件' }, 400); }
+      }
+      const imported = await load(id);
+      if (query.has('sources')) {
+        const file = await sidecar(library, id).catch(() => null);
+        return reply({ ok: true, imported, original: song.lyrics, sidecar: file?.name });
+      }
+      return reply({ ok: true, imported });
+    }
     const body = await request.json().catch(() => null);
     const file = join(dir, name(id));
     if (body?.clear === true) {

@@ -58,6 +58,7 @@ export function NowPlaying({ active, spec, onBack, theme, onTheme }: Props) {
           <Icon name="grip" size={18} />
           <button onClick={openLyricsImport} disabled={!song} title="导入或编辑歌词"><Icon name="lyrics" size={16} />歌词</button>
           <button onClick={() => setDisplay(true)} disabled={!song} title="更换画面或播放 MV"><Icon name="scene" size={16} />画面</button>
+          <button onClick={() => song && engine.openEditor(song.id)} disabled={!song} title="选择角色，试听后再保存"><Icon name="tune" size={16} />换声</button>
           <button onClick={() => { setOver(false); setCollapsed(true); }} title="收起播放器"><Icon name="down" size={16} />收起</button>
         </div>
         <div className="sl-card-head" {...grip}>
@@ -65,7 +66,7 @@ export function NowPlaying({ active, spec, onBack, theme, onTheme }: Props) {
           <div className="sl-card-meta">
             <div className="sl-title" title={song?.title}>{song?.title ?? (state.loading ? '……' : '还没放歌')}</div>
             <div className="sl-artist">
-              {song?.artist || '未知歌手'}
+              {song?.voice || song?.artist || '未知歌手'}
               {song?.who ? <span className="sl-who"> · {song.who}</span> : null}
             </div>
             <Spectrum />

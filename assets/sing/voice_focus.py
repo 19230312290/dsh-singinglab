@@ -7,7 +7,8 @@ def options(cfg: dict, focus: bool | None = None) -> dict:
     enabled = cfg.get("voiceFocus", False) if focus is None else focus
     rate = float(cfg.get("indexRate", 0.3))
     if enabled and cfg.get("rvcIndex"):
-        rate = max(rate, 0.75)
+        # 已有配方沿用原检索强度，新增角色可在修音页对同一句调节。
+        rate = max(rate, min(0.95, max(0.75, float(cfg.get("focusRate", 0.75)))))
     return {**cfg, "voiceFocus": bool(enabled), "indexRate": rate if cfg.get("rvcIndex") else 0.0}
 
 

@@ -34,6 +34,24 @@ class FocusTest(unittest.TestCase):
             for focus, level in [(False, 1), (True, 0.6), (False, 1)]:
                 np.testing.assert_allclose(worker._get_acc(self.d, 0, focus), level)
 
+    def test_strength_is_used_only_when_retrieval_enabled(self):
+        cfg = {"voiceFocus": True, "indexRate": .3, "rvcIndex": "voice.index"}
+        for rate in (.75, .85, .95):
+            self.assertEqual(options({**cfg, "focusRate": rate})["indexRate"], rate)
+        self.assertEqual(options({**cfg, "focusRate": .95}, False)["indexRate"], .3)
+        self.assertEqual(options({**cfg, "rvcIndex": "", "focusRate": .95})["indexRate"], 0)
+
+    def test_relearning_invalidates_cached_vocal_and_accompaniment(self):
+        samples = np.ones((220, 2), dtype=np.float32)
+        with patch.object(worker, "load44", side_effect=[samples, samples * 0]), \
+             patch.object(worker.librosa, "load", side_effect=[(samples[:, 0], 16000), (samples[:, 0] * .2, 16000)]):
+            np.testing.assert_allclose(worker._get_acc(self.d, 0), .6)
+            np.testing.assert_allclose(worker.dry16(self.d), 1)
+            (self.d / "dry.flac").touch()
+            (self.d / "inst.mp3").touch()
+            np.testing.assert_allclose(worker._get_acc(self.d, 0), 0)
+            np.testing.assert_allclose(worker.dry16(self.d), .2)
+
     def test_index_failure_is_not_silent_and_hook_is_restored(self):
         index = self.d / "中文.index"
         with self.assertRaises(RuntimeError), require_retrieval(index, True):
@@ -62,3 +80,20 @@ class FocusTest(unittest.TestCase):
             worker.mix_target(self.d)
         (self.d / "mix.mp3").touch()
         self.assertEqual(worker.mix_target(self.d), self.d / "mix.mp3")
+
+    def test_busy_audio_does_not_leave_new_voice_metadata(self):
+        recipe, song, audio = [self.d / name for name in ("recipe.json", "song.json", "mix.mp3")]
+        new = self.d / "new.mp3"
+        for file in (recipe, song, audio, new):
+            file.write_text(file.name)
+        replace = Path.replace
+
+        def locked(src, dest):
+            if dest == audio:
+                raise PermissionError("busy")
+            return replace(src, dest)
+
+        with patch.object(Path, "replace", locked), self.assertRaises(PermissionError):
+            worker.publish_mix(audio, new, {recipe: {"voice": "other"}, song: {"voice": "other"}})
+        for file in (recipe, song, audio):
+            self.assertEqual(file.read_text(), file.name)

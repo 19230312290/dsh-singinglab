@@ -12,9 +12,31 @@ export function biliSource(value: string) {
   const match = /\b(BV[0-9a-zA-Z]{10})\b/i.exec(value);
   if (!match) return null;
   const id = 'BV' + match[1].slice(2);
-  const page = Number(/[?&](?:p|page)=(\d+)/.exec(value)?.[1] ?? 1);
+  const part = /[?&](?:p|page)=([^&#\s]*)/.exec(value)?.[1] ?? '1';
+  if (!/^\d+$/.test(part)) return null;
+  const page = Number(part);
   if (!Number.isSafeInteger(page) || page < 1 || page > 9999) return null;
   return { id, page };
+}
+
+/** 只保留视频和分 P，不存粘贴的分享文案或跟踪参数。旧歌有时只在目录 id 里保留分 P。 */
+export function biliName(value: string) {
+  const source = biliSource(value);
+  return source ? source.id + '?p=' + source.page : '';
+}
+
+export function songVideo(song: { source: string; id: string; bvid: string | null }) {
+  if (/\bBV[0-9a-zA-Z]{10}\b/i.test(song.source)) return biliName(song.source);
+  const part = /^(BV[0-9a-zA-Z]{10})-p(\d+)$/i.exec(song.id);
+  if (part) return biliName(part[1] + '?p=' + part[2]);
+  return biliName(song.bvid ?? '');
+}
+
+/** 官方播放器只接受从零开始的整秒，本地 MV 可以推迟开始。 */
+export function videoOffset(sec: number, online: boolean) {
+  if (!Number.isFinite(sec)) return 0;
+  const n = Math.min(3600, Math.max(online ? 0 : -600, sec));
+  return online ? Math.round(n) : Math.round(n * 100) / 100;
 }
 
 export function playerUrl(value: string, time: number, playing: boolean) {

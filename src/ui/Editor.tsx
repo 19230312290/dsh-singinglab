@@ -20,6 +20,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExtern
 import { api, type EditData, type EditOp, type Stem } from './api';
 import { getEngine } from './engine';
 import { Icon } from './icons';
+import { strengths } from './Studio';
 import { FPS, HER_HIGH, HER_LOW, compose, hzOf, marksOf, midiOf, noteName, notesOf, type Note, type Range } from '../pitch';
 
 const MIDI_LO = 36, MIDI_HI = 96; // 频谱图的纵轴范围（C2–C7），每半音 3 格
@@ -220,6 +221,10 @@ export function Editor({ id, onClose }: Props) {
   const [redo, setRedo] = useState<EditOp[]>([]);
   const [key, setKey] = useState(0);
   const [focus, setFocus] = useState(false);
+  const [voice, setVoice] = useState('');
+  const [rate, setRate] = useState(.85);
+  const unavailable = !!data?.voiceMissing && !voice;
+  const indexed = data?.voices.find(v => v.id === voice)?.index;
   const [layer, setLayer] = useState<Stem>('vocals');
   const layerRef = useRef<Stem>('vocals');
   layerRef.current = layer;
@@ -230,7 +235,7 @@ export function Editor({ id, onClose }: Props) {
   const [mode, setMode] = useState<Mode>('synth');
   const [playing, setPlaying] = useState(false);
   /** 上次保存（或打开时）的状态：现在的改动和调跟它一样就算没改 */
-  const [saved, setSaved] = useState({ ops: '[]', key: 0, focus: false });
+  const [saved, setSaved] = useState({ ops: '[]', key: 0, focus: false, voice: '', rate: .85 });
   const [tool, setTool] = useState<Tool>('select');
   const [loop, setLoop] = useState(false);
   const loopRef = useRef(false);
@@ -238,7 +243,7 @@ export function Editor({ id, onClose }: Props) {
   /** 上一次放的是哪一段（循环、改完重听都用它） */
   const lastPlay = useRef<{ from: number; to?: number } | null>(null);
   /** 她的声音：同一段、同一条音高线、同一个调就不再渲染（循环时只在改过之后重新唱） */
-  const phraseCache = useRef<{ f0: Float32Array; key: number; focus: boolean; a: number; b: number; buf: AudioBuffer; start: number } | null>(null);
+  const phraseCache = useRef<{ f0: Float32Array; key: number; focus: boolean; voice: string; rate: number; a: number; b: number; buf: AudioBuffer; start: number } | null>(null);
   const [tune, setTune] = useState<{ center: number; flatten: number } | null>(null);
   const [help, setHelp] = useState(false);
   const preview = useRef<Preview | null>(null);
@@ -253,14 +258,16 @@ export function Editor({ id, onClose }: Props) {
       if (!alive) return;
       setData(d); setOps(d.state.ops); setKey(d.state.key);
       setFocus(d.state.voiceFocus);
-      setSaved({ ops: JSON.stringify(d.state.ops), key: d.state.key, focus: d.state.voiceFocus });
+      setVoice(d.voiceId);
+      setRate(d.focusRate);
+      setSaved({ ops: JSON.stringify(d.state.ops), key: d.state.key, focus: d.state.voiceFocus, voice: d.voiceId, rate: d.focusRate });
     }).catch((err: Error & { relearn?: boolean }) => alive && setError({ text: err.message, relearn: !!err.relearn }));
     preview.current = new Preview();
     return () => { alive = false; preview.current?.stop(); preview.current?.releaseTone(); void preview.current?.ctx.close(); };
   }, [id]);
 
   const dirtyRef = useRef(false);
-  const dirty = useMemo(() => focus !== saved.focus || key !== saved.key || JSON.stringify(ops) !== saved.ops, [ops, key, saved, focus]);
+  const dirty = useMemo(() => voice !== saved.voice || rate !== saved.rate || focus !== saved.focus || key !== saved.key || JSON.stringify(ops) !== saved.ops, [ops, key, saved, focus, voice, rate]);
   dirtyRef.current = dirty;
   // 大肥鱼在对话里改了这首：没有没保存的改动就直接刷新成她改完的；有的话提醒一下（保存会盖掉她的）
   const edited = useSyncExternalStore(getEngine().subscribe, () => getEngine().state.edited);
@@ -270,7 +277,9 @@ export function Editor({ id, onClose }: Props) {
     api.edit(id).then((d) => {
       setData({ ...d, savedAt: edited.at }); setOps(d.state.ops); setRedo([]); setKey(d.state.key);
       setFocus(d.state.voiceFocus);
-      setSaved({ ops: JSON.stringify(d.state.ops), key: d.state.key, focus: d.state.voiceFocus });
+      setVoice(d.voiceId);
+      setRate(d.focusRate);
+      setSaved({ ops: JSON.stringify(d.state.ops), key: d.state.key, focus: d.state.voiceFocus, voice: d.voiceId, rate: d.focusRate });
       setNote('大肥鱼刚改了这首，已经换成她改完的');
     }).catch(() => {});
   }, [edited?.at]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -328,13 +337,13 @@ export function Editor({ id, onClose }: Props) {
         const a = to !== undefined ? from : Math.max(0, from - 0.5);
         const b = to !== undefined ? to : Math.min(data.durationSec, from + 8);
         let hit = phraseCache.current;
-        if (!hit || hit.f0 !== f0 || hit.focus !== focus || hit.key !== key || hit.a !== a || hit.b !== b) {
+        if (!hit || hit.f0 !== f0 || hit.focus !== focus || hit.voice !== voice || hit.rate !== rate || hit.key !== key || hit.a !== a || hit.b !== b) {
           setBusy('她在唱这一段…');
-          const out = await api.editPhrase(id, a, b, encode(f0), key, focus);
+          const out = await api.editPhrase(id, a, b, encode(f0), key, focus, voice, rate);
           const buf = await p.buffer(`${api.editAudioUrl(id, 'phrase', key)}&t=${Date.now()}`);
           setBusy(null);
           setNote(`这一段渲染用了 ${out.renderSec} 秒`);
-          hit = { f0, key, focus, a, b, buf, start: out.start };
+          hit = { f0, key, focus, voice, rate, a, b, buf, start: out.start };
           phraseCache.current = hit;
         }
         playFrom.current = hit.start;
@@ -356,7 +365,7 @@ export function Editor({ id, onClose }: Props) {
       setBusy(null);
       setNote((err as Error).message);
     }
-  }, [data, f0, id, key, focus]);
+  }, [data, f0, id, key, focus, voice, rate]);
 
   // 改完马上试听：等这次改动进了音高线再放（setTimeout 时已经是新的 play）
   const playRef = useRef(play);
@@ -389,12 +398,12 @@ export function Editor({ id, onClose }: Props) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
-      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return;
       if (!data) return;
       const mod = e.ctrlKey || e.metaKey;
       const k = e.key.toLowerCase();
       let used = true;
-      if (e.code === 'Space') toggle();
+      if (e.code === 'Space') { if (!busy) toggle(); }
       else if (mod && k === 'z' && !e.shiftKey) undo();
       else if (mod && ((k === 'z' && e.shiftKey) || k === 'y')) redoOne();
       else if (mod && k === 'a') setSel({ a: 0, b: data.frames });
@@ -413,7 +422,7 @@ export function Editor({ id, onClose }: Props) {
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [data, sel, help, tune, toggle, undo, redoOne, shiftSel, resetSel, joinSel]);
+  }, [data, sel, busy, help, tune, toggle, undo, redoOne, shiftSel, resetSel, joinSel]);
 
   const close = () => {
     if (dirty && !window.confirm('改动还没保存，确定离开吗？')) return;
@@ -426,10 +435,11 @@ export function Editor({ id, onClose }: Props) {
     stop();
     setBusy('她正在按改好的音高重新唱整首，大约 20 秒…');
     try {
-      const out = await api.editSave(id, encode(f0), key, ops, focus);
-      setData({ ...data, savedAt: out.editedAt });
-      setSaved({ ops: JSON.stringify(ops), key, focus });
-      setNote(`保存好了（${out.sec} 秒），播放器里已经换成新的`);
+      const out = await api.editSave(id, encode(f0), key, ops, focus, voice, rate);
+      setData({ ...data, voiceId: voice, voiceMissing: false, focusRate: rate, savedAt: out.editedAt });
+      setSaved({ ops: JSON.stringify(ops), key, focus, voice, rate });
+      setNote(`已保存，用时 ${out.sec} 秒`);
+      void getEngine().refresh();
       getEngine().reloadSong(id);
     } catch (err) {
       setNote(`没保存成：${(err as Error).message}`);
@@ -465,7 +475,7 @@ export function Editor({ id, onClose }: Props) {
             <button onClick={() => setKey((k) => k + 1)}>+</button>
           </div>
         ) : null}
-        {data ? <button className="sl-ed-save" disabled={!!busy || !dirty} onClick={() => void save()}>{dirty ? '保存这首' : '已保存'}</button> : null}
+        {data ? <button className="sl-ed-save" disabled={!!busy || !dirty || unavailable} onClick={() => void save()}>{dirty ? '保存这首' : '已保存'}</button> : null}
       </header>
 
       {error ? (
@@ -477,6 +487,36 @@ export function Editor({ id, onClose }: Props) {
         <div className="sl-ed-empty"><p>正在读这首歌的音高…</p></div>
       ) : (
         <>
+          {data.voices.length > 0 && <div className="sl-ed-cast">
+            <label>演唱角色
+              <select aria-label="演唱角色" value={voice} disabled={!!busy} onChange={e => {
+                stop();
+                setVoice(e.target.value);
+                setRate(e.target.value === saved.voice ? saved.rate : data.defaultRate);
+                setFocus(e.target.value === saved.voice ? saved.focus : true);
+                setMode('her');
+                setNote('先试听，保存后才会替换整首');
+                e.target.blur();
+              }}>
+                {!data.voiceId && <option value="">{data.voiceMissing ? '原模型已移动，请选择角色' : data.voiceName || '原声音'}</option>}
+                {data.voices.map(v => <option key={v.id} value={v.id}>{v.name}{v.id === data.defaultVoice ? '（默认）' : ''}</option>)}
+              </select>
+            </label>
+            {focus && indexed && <label>音色
+              <select aria-label="角色音色强度" value={rate} disabled={!!busy} onChange={e => {
+                stop(); setRate(Number(e.target.value)); setMode('her'); e.target.blur();
+              }}>{strengths.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
+            </label>}
+            <button disabled={!!busy || unavailable} onClick={() => {
+              if (playing) stop();
+              else {
+                const first = f0.findIndex(v => v > 0);
+                const from = sel ? sel.a / FPS : head.current || Math.max(0, first / FPS - .25);
+                void play('her', from, Math.min(data.durationSec, sel ? sel.b / FPS : from + 8));
+              }
+            }}>{playing ? '停止试听' : sel ? '试听选段' : '试听 8 秒'}</button>
+            <small aria-live="polite">{busy || (voice !== saved.voice ? '保存后替换歌库里的演唱' : '试听不会改动原曲')}</small>
+          </div>}
           <div className="sl-ed-bar">
             <div className="sl-ed-seg" title="工具">
               <button className={tool === 'select' ? 'is-on' : ''} onClick={() => setTool('select')} title="选择（V）">选择</button>
@@ -505,7 +545,7 @@ export function Editor({ id, onClose }: Props) {
               <button className={focus ? 'is-on' : ''} disabled={!!busy} aria-pressed={focus}
                 title="加强目标音色检索，关闭原唱和声。切换后按空格试听，保存后整首生效"
                 onClick={() => { stop(); setFocus(!focus); setMode('her'); setNote('已切换到她的声音，按空格试听'); }}>
-                突出她的音色 {focus ? '✓' : ''}
+                突出角色音色 {focus ? '✓' : ''}
               </button>
             </div>
             <div className="sl-ed-seg" title="缩放">

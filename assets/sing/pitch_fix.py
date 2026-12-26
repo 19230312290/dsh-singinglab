@@ -280,12 +280,20 @@ def edge_rule(f: np.ndarray, raw: np.ndarray, gapf=3, edge=2.0) -> tuple[np.ndar
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--applio", required=True); ap.add_argument("--dry", required=True); ap.add_argument("--vocals", required=True)
-    ap.add_argument("--back", required=True); ap.add_argument("--out", required=True)
+    ap.add_argument("--back", help="和声轨，清唱或直接用整条人声时省略"); ap.add_argument("--out", required=True)
+    ap.add_argument("--measure-only", action="store_true", help="只测音高，不自动修音")
     ap.add_argument("--raw-out", default="")  # 也存下 RMVPE 原始测量（修音页拿它当「测到的」那条线）
     a = ap.parse_args()
     dry = librosa.load(a.dry, sr=16000, mono=True)[0].astype(np.float32)
     measured = rmvpe_f0(a.applio, dry)
-    raw = octave_spikes(dry, measured)
+    raw = measured if a.measure_only else octave_spikes(dry, measured)
+    if not a.back or a.measure_only:
+        # 清唱没有第二声部可校对。保留 RMVPE 原测量供修音，跳过和声、重复段落分析。
+        np.save(a.out, raw)
+        if a.raw_out:
+            np.save(a.raw_out, measured)
+        print(json.dumps({"loweredSec": round(float(np.sum(raw < measured * .75)) / 100, 2)}), flush=True)
+        return
     n = len(raw)
     vocals = librosa.load(a.vocals, sr=16000, mono=True)[0]
     back_rel = back_level(vocals, librosa.load(a.back, sr=16000, mono=True)[0], n)

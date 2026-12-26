@@ -156,16 +156,18 @@ class Engine {
     this.set({ queue, index: at });
   }
 
-  async learn(req: { bvid: string; page?: number; title: string; artist?: string }): Promise<void> {
+  async learn(req: Parameters<typeof api.learn>[0]): Promise<boolean> {
     try {
-      await api.learn({ ...req, autoplay: true });
-      this.notify(`开始学《${req.title}》`);
+      const job = await api.learn({ ...req, autoplay: true });
+      this.notify(`已安排${job.take?.voiceName ?? ''}演唱《${req.title}》`);
       void this.pollJobs();
+      return true;
     } catch (err) {
       const msg = (err as Error).message;
       // 还没准备好：直接把学歌设置打开，那里有一键准备
-      if (/还没准备好|还没有她的声音|还缺模型/.test(msg)) this.set({ studioAsk: Date.now() });
+      if (/还没准备好|还没有|还缺模型/.test(msg)) this.set({ studioAsk: Date.now() });
       this.notify(msg);
+      return false;
     }
   }
 
