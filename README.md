@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/luckui/dsh-singinglab/main/docs/hero.jpg" alt="大肥鱼唱歌实验室" width="100%">
+<img src="./docs/hero.jpg" alt="大肥鱼唱歌实验室" width="100%">
 
 # 🐟 dsh-singinglab · 大肥鱼唱歌实验室
 
@@ -28,8 +28,8 @@
 
 <table>
   <tr>
-    <td width="50%"><img src="https://raw.githubusercontent.com/luckui/dsh-singinglab/main/docs/player-day.jpg" alt="白天的播放器"></td>
-    <td width="50%"><img src="https://raw.githubusercontent.com/luckui/dsh-singinglab/main/docs/player-night.jpg" alt="夜里的播放器"></td>
+    <td width="50%"><img src="./docs/player-day.jpg" alt="白天的播放器"></td>
+    <td width="50%"><img src="./docs/player-night.jpg" alt="夜里的播放器"></td>
   </tr>
   <tr>
     <td align="center"><sub>☀️ 白天：歌词映在窗上，跟着唱到的那句亮起来</sub></td>
@@ -37,7 +37,7 @@
   </tr>
 </table>
 
-<img src="https://raw.githubusercontent.com/luckui/dsh-singinglab/main/docs/editor.jpg" alt="修音页">
+<td width="50%"><img src="./docs/editor.jpg" alt="修音页"></td>
 <p align="center"><sub>✍️ 修音页：背景是这首歌自己的频谱。白线是她要唱的音，蓝色带子是她唱着不哑的音域。拖音符改音高，空格试听；右上角可以升降调。</sub></p>
 
 ## 🚀 安装
