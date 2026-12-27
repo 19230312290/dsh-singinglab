@@ -8,6 +8,8 @@
 
 import React, { useState } from 'react';
 import { App } from './ui/App';
+import { Dock } from './ui/Dock';
+import { Toast } from './ui/Learning';
 import { getEngine } from './ui/engine';
 import { CSS } from './ui/style';
 
@@ -102,6 +104,14 @@ export function apply(ctx: ClientContext): void {
   }, 'dsh-singinglab styles');
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_ID }, App));
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL_ID, order: 3, label: () => '唱歌' }, DiscIcon));
+
+  // 全局迷你播放条：在对话里等学歌、学完自动放时，也能看到在放什么并随手暂停（不进「唱歌」页面也能用）
+  ctx.slots.inject('shell.overlay', () => ctx.slots.register(
+    { name: 'shell.overlay', id: 'dsh-singinglab-dock', order: 700 },
+    () => <Dock onOpen={() => ctx.layout.selectPanel(PANEL_ID)} />,
+  ));
+  // 「学会了 / 没学成」的提示条也挂到全局：在对话里能立刻看到，5 秒后自己消失，不会留到进播放器时挡住控制键
+  ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'dsh-singinglab-toast', order: 710 }, Toast));
 
   const Card = makeToolCard(
     () => ctx.layout.selectPanel(PANEL_ID),

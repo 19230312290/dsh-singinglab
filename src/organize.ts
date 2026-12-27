@@ -2,6 +2,7 @@
 import { lstatSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { parseVideoRef } from './bili';
+import { songPage, storedSongId } from './library';
 import { coverQuery, fold } from './search';
 
 const guideName = '歌曲与分轨说明.txt';
@@ -36,6 +37,8 @@ interface SongFiles {
   sourceTitle: string;
   artist: string;
   who: string;
+  page: number;
+  voice: string;
 }
 
 interface Change {
@@ -53,7 +56,7 @@ export interface LibraryPlan {
 }
 
 const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false });
-const idPattern = /^BV[0-9A-Za-z]{10}-p[1-9]\d*$/;
+const idPattern = /^BV[0-9A-Za-z]{10}-p[1-9]\d*(?:-v[0-9a-f]{20})?$/;
 
 function readSong(dir: string, counts?: Map<string, number>): SongFiles | null {
   const file = join(dir, 'song.json');
@@ -67,7 +70,10 @@ function readSong(dir: string, counts?: Map<string, number>): SongFiles | null {
   if (typeof metadata?.source !== 'string') return null;
   const source = parseVideoRef(metadata.source);
   if (!source) return null;
-  const id = source.bvid + '-p' + (source.page ?? 1);
+  const page = songPage(basename(dir), source.bvid, source.page);
+  // 只有目录名记住了分 P 时，改名会丢失它。
+  if (source.page === undefined && page !== 1) return null;
+  const id = storedSongId(source.bvid, page, metadata);
   if (!idPattern.test(id)) return null;
   if (counts) counts.set(id, (counts.get(id) ?? 0) + 1);
   // 多个 MP3 时，改掉 mix.mp3 会让插件无法确定成品。
@@ -77,7 +83,7 @@ function readSong(dir: string, counts?: Map<string, number>): SongFiles | null {
   if (audio.length !== 1 || !validName(folder) || !validName(audio[0].name)) return null;
   const field = (key: string) => typeof metadata[key] === 'string' ? metadata[key].trim() : '';
   return {
-    id, folder, audio: audio[0].name, title: field('title'),
+    id, page, folder, audio: audio[0].name, title: field('title'), voice: field('voice'),
     sourceTitle: field('sourceTitle'), artist: field('artist'), who: field('who'),
   };
 }
@@ -108,10 +114,11 @@ function label(song: SongFiles, sourceTitle: string): string {
     }
   }
   const singer = safeName(source || song.who || song.artist, 18);
-  const page = song.id.split('-p')[1];
   const parts = [title || '翻唱'];
   if (singer && !fold(title).includes(fold(singer))) parts.push(singer);
-  if (page !== '1') parts.push('P' + page);
+  if (song.page !== 1) parts.push('P' + song.page);
+  const voice = safeName(song.voice, 24);
+  if (voice) parts.push(voice);
   return parts.join(' - ');
 }
 

@@ -17,9 +17,14 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { api, type EditData, type EditOp, type Stem } from './api';
+import { sourceKey } from '../songGroups';
+import { api, type EditData, type EditOp, type SongSummary, type Stem } from './api';
 import { getEngine } from './engine';
 import { Icon } from './icons';
+import { strengths } from './Studio';
+import { EasyEditor } from './EasyEditor';
+import { phrasesOf, phraseAt } from './phrases';
+import { easyStyle } from './easyStyle';
 import { FPS, HER_HIGH, HER_LOW, compose, hzOf, marksOf, midiOf, noteName, notesOf, type Note, type Range } from '../pitch';
 
 const MIDI_LO = 36, MIDI_HI = 96; // 频谱图的纵轴范围（C2–C7），每半音 3 格
@@ -213,12 +218,57 @@ interface Props { id: string; onClose: () => void }
 
 export interface RollApi { fit(range: Range | null): void; zoom(k: number): void }
 
+/** 只认同一音源与模型。相同歌名或角色显示名都不能确定一个版本。 */
+export function editorVersion(songs: SongSummary[], original: SongSummary | undefined, voiceId: string) {
+  if (!original || !voiceId) return;
+  const source = sourceKey(original);
+  return songs.find(s => s.id !== original.id && s.voiceId === voiceId && sourceKey(s) === source);
+}
+
+/** 老歌没留下分轨时，只允许对可确认的原模型和原版本发起重学。 */
+export function editorRelearnRequest(song?: SongSummary): Parameters<typeof api.learn>[0] | null {
+  if (!song?.bvid || !song.voiceId || !song.page || !Number.isSafeInteger(song.page) || song.page < 1) return null;
+  const base = `${song.bvid}-p${song.page}`;
+  if (song.id !== base && (!song.id.startsWith(base) || !/^-v[0-9a-f]{20}$/.test(song.id.slice(base.length)))) return null;
+  return {
+    bvid: song.bvid, page: song.page, title: song.title, artist: song.artist, autoplay: false,
+    targetId: song.id, voiceId: song.voiceId, relearn: true,
+    sourceMode: song.vocalRoute === 'acapella' ? 'acapella' : 'auto',
+  };
+}
+
+/** 从正在修的版本切过去，保留播放进度。openEditor 会取消加载后自动播放。 */
+export function openEditorVersion(from: string, to: string) {
+  const engine = getEngine();
+  if (engine.state.editing !== from) return;
+  if (engine.state.current?.id === from) {
+    const at = engine.time;
+    const queue = [...engine.state.queue];
+    if (!queue.includes(to)) queue.splice(engine.state.index + 1, 0, to);
+    void engine.playSong(to, queue);
+    engine.seek(at);
+  }
+  engine.openEditor(to);
+}
+
 export function Editor({ id, onClose }: Props) {
+  const [simple, setSimple] = useState(true);
+  const [position, setPosition] = useState(() => {
+    const engine = getEngine();
+    const { current, loading, queue, index } = engine.state;
+    const activeId = current?.id ?? (loading ? queue[index] : undefined);
+    return activeId === id ? Math.round(engine.time * FPS) : 0;
+  });
   const [data, setData] = useState<EditData | null>(null);
   const [error, setError] = useState<{ text: string; relearn: boolean } | null>(null);
   const [ops, setOps] = useState<EditOp[]>([]);
   const [redo, setRedo] = useState<EditOp[]>([]);
   const [key, setKey] = useState(0);
+  const [focus, setFocus] = useState(false);
+  const [voice, setVoice] = useState('');
+  const [rate, setRate] = useState(.85);
+  const unavailable = !!data?.voiceMissing && !voice;
+  const indexed = data?.voices.find(v => v.id === voice)?.index;
   const [layer, setLayer] = useState<Stem>('vocals');
   const layerRef = useRef<Stem>('vocals');
   layerRef.current = layer;
@@ -229,7 +279,19 @@ export function Editor({ id, onClose }: Props) {
   const [mode, setMode] = useState<Mode>('synth');
   const [playing, setPlaying] = useState(false);
   /** 上次保存（或打开时）的状态：现在的改动和调跟它一样就算没改 */
-  const [saved, setSaved] = useState<{ ops: string; key: number }>({ ops: '[]', key: 0 });
+  const [saved, setSaved] = useState({ ops: '[]', key: 0, focus: false, voice: '', rate: .85 });
+  const songs = useSyncExternalStore(getEngine().subscribe, () => getEngine().state.songs);
+  const current = getEngine().state.current;
+  const original = songs.find(s => s.id === id) ?? (current?.id === id ? current : undefined);
+  const changedVoice = voice !== saved.voice;
+  const existing = changedVoice ? editorVersion(songs, original, voice) : undefined;
+  // 只重新加载了界面时，旧服务仍可能把换声请求写回原曲。
+  const unsupported = changedVoice && !existing && data?.supportsVersions !== true;
+  const saveHint = existing ? '这个角色已有版本。打开后可单独修音。'
+    : unsupported ? '请先重启 DSH NEXT 再保存新角色，当前只能试听。'
+    : changedVoice ? '沿用分轨和本次修音，另存为新角色版本。原版保留。'
+    : '保存只更新当前角色的版本。';
+  const repair = error?.relearn ? editorRelearnRequest(original) : null;
   const [tool, setTool] = useState<Tool>('select');
   const [loop, setLoop] = useState(false);
   const loopRef = useRef(false);
@@ -237,7 +299,7 @@ export function Editor({ id, onClose }: Props) {
   /** 上一次放的是哪一段（循环、改完重听都用它） */
   const lastPlay = useRef<{ from: number; to?: number } | null>(null);
   /** 她的声音：同一段、同一条音高线、同一个调就不再渲染（循环时只在改过之后重新唱） */
-  const phraseCache = useRef<{ f0: Float32Array; key: number; a: number; b: number; buf: AudioBuffer; start: number } | null>(null);
+  const phraseCache = useRef<{ f0: Float32Array; key: number; focus: boolean; voice: string; rate: number; a: number; b: number; buf: AudioBuffer; start: number } | null>(null);
   const [tune, setTune] = useState<{ center: number; flatten: number } | null>(null);
   const [help, setHelp] = useState(false);
   const preview = useRef<Preview | null>(null);
@@ -251,14 +313,17 @@ export function Editor({ id, onClose }: Props) {
     api.edit(id).then((d) => {
       if (!alive) return;
       setData(d); setOps(d.state.ops); setKey(d.state.key);
-      setSaved({ ops: JSON.stringify(d.state.ops), key: d.state.key });
+      setFocus(d.state.voiceFocus);
+      setVoice(d.voiceId);
+      setRate(d.focusRate);
+      setSaved({ ops: JSON.stringify(d.state.ops), key: d.state.key, focus: d.state.voiceFocus, voice: d.voiceId, rate: d.focusRate });
     }).catch((err: Error & { relearn?: boolean }) => alive && setError({ text: err.message, relearn: !!err.relearn }));
     preview.current = new Preview();
     return () => { alive = false; preview.current?.stop(); preview.current?.releaseTone(); void preview.current?.ctx.close(); };
   }, [id]);
 
   const dirtyRef = useRef(false);
-  const dirty = useMemo(() => key !== saved.key || JSON.stringify(ops) !== saved.ops, [ops, key, saved]);
+  const dirty = useMemo(() => voice !== saved.voice || rate !== saved.rate || focus !== saved.focus || key !== saved.key || JSON.stringify(ops) !== saved.ops, [ops, key, saved, focus, voice, rate]);
   dirtyRef.current = dirty;
   // 大肥鱼在对话里改了这首：没有没保存的改动就直接刷新成她改完的；有的话提醒一下（保存会盖掉她的）
   const edited = useSyncExternalStore(getEngine().subscribe, () => getEngine().state.edited);
@@ -267,13 +332,21 @@ export function Editor({ id, onClose }: Props) {
     if (dirtyRef.current) { setNote('大肥鱼刚改了这首；你这边还有没保存的改动，保存会盖掉她的'); return; }
     api.edit(id).then((d) => {
       setData({ ...d, savedAt: edited.at }); setOps(d.state.ops); setRedo([]); setKey(d.state.key);
-      setSaved({ ops: JSON.stringify(d.state.ops), key: d.state.key });
+      setFocus(d.state.voiceFocus);
+      setVoice(d.voiceId);
+      setRate(d.focusRate);
+      setSaved({ ops: JSON.stringify(d.state.ops), key: d.state.key, focus: d.state.voiceFocus, voice: d.voiceId, rate: d.focusRate });
       setNote('大肥鱼刚改了这首，已经换成她改完的');
     }).catch(() => {});
   }, [edited?.at]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const raw = useMemo(() => (data ? decode(data.raw) : null), [data]);
   const plan = useMemo(() => (data?.plan ? decode(data.plan) : null), [data]);
+  const phrases = useMemo(() => data && raw ? phrasesOf(data.lyrics, plan ?? raw, data.durationSec) : [], [data, raw, plan]);
+  const index = phraseAt(phrases, position);
+  const line = phrases[index];
+  const baseline = useMemo(() => JSON.parse(saved.ops) as EditOp[], [saved.ops]);
+  const before = useMemo(() => raw ? compose(raw, plan, baseline) : null, [raw, plan, baseline]);
   // 对准 / 拉直 面板开着时：先按滑杆的值画出来、听，点「应用」才记成一步
   const pending: EditOp | null = tune && sel ? { ...sel, kind: 'tune', center: tune.center / 100, flatten: tune.flatten / 100 } : null;
   const f0 = useMemo(() => (raw ? compose(raw, plan, pending ? [...ops, pending] : ops) : null), [raw, plan, ops, pending?.a, pending?.b, tune?.center, tune?.flatten]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -284,19 +357,15 @@ export function Editor({ id, onClose }: Props) {
 
   const apply = useCallback((op: EditOp) => { setOps((o) => [...o, op]); setRedo([]); }, []);
   const undo = useCallback(() => {
-    setOps((o) => {
-      if (!o.length) return o;
-      setRedo((r) => [...r, o[o.length - 1]]);
-      return o.slice(0, -1);
-    });
-  }, []);
+    if (!ops.length) return;
+    setRedo(r => [...r, ops[ops.length - 1]]);
+    setOps(ops.slice(0, -1));
+  }, [ops]);
   const redoOne = useCallback(() => {
-    setRedo((r) => {
-      if (!r.length) return r;
-      setOps((o) => [...o, r[r.length - 1]]);
-      return r.slice(0, -1);
-    });
-  }, []);
+    if (!redo.length) return;
+    setOps(o => [...o, redo[redo.length - 1]]);
+    setRedo(redo.slice(0, -1));
+  }, [redo]);
 
   const stop = useCallback(() => {
     if (preview.current?.playing) head.current = playFrom.current; // 停了回到开始的地方，方便一遍遍听同一段
@@ -317,7 +386,7 @@ export function Editor({ id, onClose }: Props) {
     try {
       if (m === 'synth') {
         setBusy('准备伴奏…');
-        const acc = await p.buffer(api.editAudioUrl(id, 'accomp', key)).catch(() => null);
+        const acc = await p.buffer(api.editAudioUrl(id, 'accomp', key, focus)).catch(() => null);
         setBusy(null);
         p.playSynth(f0, key, from, end, acc);
       } else if (m === 'her') {
@@ -325,17 +394,18 @@ export function Editor({ id, onClose }: Props) {
         const a = to !== undefined ? from : Math.max(0, from - 0.5);
         const b = to !== undefined ? to : Math.min(data.durationSec, from + 8);
         let hit = phraseCache.current;
-        if (!hit || hit.f0 !== f0 || hit.key !== key || hit.a !== a || hit.b !== b) {
-          setBusy('她在唱这一段…');
-          const out = await api.editPhrase(id, a, b, encode(f0), key);
+        if (!hit || hit.f0 !== f0 || hit.focus !== focus || hit.voice !== voice || hit.rate !== rate || hit.key !== key || hit.a !== a || hit.b !== b) {
+          setBusy('正在生成这句试听，第一次可能稍等一会儿…');
+          const out = await api.editPhrase(id, a, b, encode(f0), key, focus, voice, rate);
           const buf = await p.buffer(`${api.editAudioUrl(id, 'phrase', key)}&t=${Date.now()}`);
           setBusy(null);
-          setNote(`这一段渲染用了 ${out.renderSec} 秒`);
-          hit = { f0, key, a, b, buf, start: out.start };
+          setNote(simple ? '可点「听原版」对比歌库里同一段的声音。' : `这一段渲染用了 ${out.renderSec} 秒`);
+          hit = { f0, key, focus, voice, rate, a, b, buf, start: out.start };
           phraseCache.current = hit;
         }
-        playFrom.current = hit.start;
-        p.playBuffer(hit.buf, hit.start, hit.start, 'her');
+        // 简单修音时裁掉后端额外渲染的上下文，让两个试听按钮听到相同的时间段。
+        playFrom.current = simple ? from : hit.start;
+        p.playBuffer(hit.buf, playFrom.current, hit.start, 'her', 1, simple ? to : undefined);
       } else if (m === 'stem') {
         const stem = layerRef.current;
         setBusy(`取${STEMS[stem][0]}…`);
@@ -353,7 +423,7 @@ export function Editor({ id, onClose }: Props) {
       setBusy(null);
       setNote((err as Error).message);
     }
-  }, [data, f0, id, key]);
+  }, [data, f0, id, key, focus, voice, rate, simple]);
 
   // 改完马上试听：等这次改动进了音高线再放（setTimeout 时已经是新的 play）
   const playRef = useRef(play);
@@ -382,16 +452,53 @@ export function Editor({ id, onClose }: Props) {
   const resetSel = useCallback(() => { if (sel) apply({ ...sel, kind: 'source', source: 'plan' }); }, [sel, apply]);
   const joinSel = useCallback(() => { if (sel && selNotes.length >= 2) apply({ ...sel, kind: 'join' }); }, [sel, selNotes, apply]);
 
+  const changeMode = (next: boolean) => {
+    if (next === simple || busy || tune) return;
+    stop(); setLoop(false); setHelp(false); setNote(null);
+    if (next) {
+      setPosition(sel?.a ?? Math.round(head.current * FPS));
+    } else if (line) {
+      setSel({ a: line.a, b: line.b });
+      head.current = line.a / FPS;
+    }
+    setSimple(next);
+  };
+  const listen = useCallback((target: 'mix' | 'her') => {
+    if (busy || !data || !line || (target === 'her' && unavailable)) return;
+    if (playing && mode === target) { stop(); return; }
+    stop(); setNote(null);
+    void play(target, Math.max(0, line.a / FPS - .25), Math.min(data.durationSec, line.b / FPS + .35));
+  }, [busy, data, line, unavailable, playing, mode, play, stop]);
+  // 在专业模式撤掉已保存的步骤后，新的调整可能与旧历史等长。
+  const canUndo = ops.length > 0 && (ops.length > baseline.length ||
+    JSON.stringify(ops) !== JSON.stringify(baseline.slice(0, ops.length)));
+  const history = useCallback((forward: boolean) => {
+    if (busy || (forward ? !redo.length : !canUndo)) return;
+    stop();
+    const change = forward ? redo[redo.length - 1] : ops[ops.length - 1];
+    setPosition(change.a);
+    if (forward) redoOne(); else undo();
+    setNote(forward ? '已重做这一步' : '已撤销这一步');
+  }, [busy, redo, canUndo, stop, ops, redoOne, undo]);
+
   // ── 快捷键 ──
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
-      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return;
       if (!data) return;
       const mod = e.ctrlKey || e.metaKey;
       const k = e.key.toLowerCase();
+      if (simple) {
+        if (mod && (k === 'z' || k === 'y')) history(k === 'y' || e.shiftKey);
+        else if (e.code === 'Space' && !el?.closest('button')) {
+          if (playing) stop(); else listen(unavailable ? 'mix' : 'her');
+        } else return;
+        e.preventDefault(); e.stopPropagation();
+        return;
+      }
       let used = true;
-      if (e.code === 'Space') toggle();
+      if (e.code === 'Space') { if (!busy) toggle(); }
       else if (mod && k === 'z' && !e.shiftKey) undo();
       else if (mod && ((k === 'z' && e.shiftKey) || k === 'y')) redoOne();
       else if (mod && k === 'a') setSel({ a: 0, b: data.frames });
@@ -410,7 +517,7 @@ export function Editor({ id, onClose }: Props) {
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [data, sel, help, tune, toggle, undo, redoOne, shiftSel, resetSel, joinSel]);
+  }, [data, sel, busy, help, tune, toggle, undo, redoOne, shiftSel, resetSel, joinSel, simple, playing, history, stop, listen, unavailable]);
 
   const close = () => {
     if (dirty && !window.confirm('改动还没保存，确定离开吗？')) return;
@@ -419,14 +526,30 @@ export function Editor({ id, onClose }: Props) {
   };
 
   const save = async () => {
-    if (!f0 || !data) return;
+    if (!f0 || !data || busy || unsupported || unavailable || !dirty) return;
+    if (existing) {
+      const hasEdits = !!tune || key !== saved.key || JSON.stringify(ops) !== saved.ops || rate !== data.defaultRate || !focus;
+      if (hasEdits && !window.confirm('打开已有版本会放弃本页未保存的改动，继续吗？')) return;
+      stop();
+      openEditorVersion(id, existing.id);
+      return;
+    }
     stop();
-    setBusy('她正在按改好的音高重新唱整首，大约 20 秒…');
+    setBusy(changedVoice ? '正在生成新角色版本，原版会保留…' : '正在生成整首翻唱，请稍候…');
     try {
-      const out = await api.editSave(id, encode(f0), key, ops);
-      setData({ ...data, savedAt: out.editedAt });
-      setSaved({ ops: JSON.stringify(ops), key });
-      setNote(`保存好了（${out.sec} 秒），播放器里已经换成新的`);
+      const out = await api.editSave(id, encode(f0), key, ops, focus, voice, rate, changedVoice);
+      if (out.songId && out.songId !== id) {
+        const engine = getEngine();
+        await engine.refresh();
+        engine.notify('已保存新角色版本，原版和修音记录已保留。');
+        openEditorVersion(id, out.songId);
+        return;
+      }
+      if (changedVoice) throw new Error('没有收到新版本编号，请刷新歌库确认。');
+      setData({ ...data, voiceId: voice, voiceMissing: false, focusRate: rate, savedAt: out.editedAt });
+      setSaved({ ops: JSON.stringify(ops), key, focus, voice, rate });
+      setNote(`已保存，用时 ${out.sec} 秒`);
+      void getEngine().refresh();
       getEngine().reloadSong(id);
     } catch (err) {
       setNote(`没保存成：${(err as Error).message}`);
@@ -435,14 +558,20 @@ export function Editor({ id, onClose }: Props) {
   };
 
   const relearn = async () => {
+    if (!repair || busy) return;
+    if (!window.confirm('学成后会替换这个角色的当前版本和修音记录，其他角色版本会保留。确定重学吗？')) return;
+    setBusy('正在提交…');
     try {
-      const song = getEngine().state.songs.find((s) => s.id === id);
-      if (!song?.bvid) throw new Error('这首不是从 B 站学的，重学不了');
-      await api.learn({ bvid: song.bvid, page: Number(/-p(\d+)$/.exec(id)?.[1] ?? 1), title: song.title, artist: song.artist, autoplay: false, relearn: true });
-      setError({ text: '在重学了（3–4 分钟），学完再打开就能修', relearn: false });
+      const studio = await api.setup();
+      if (!studio.supportsVersions) throw new Error('请先重启 DSH NEXT，让新版本生效后再重学。');
+      if (studio.mode !== 'recipe' || !studio.voices.some(v => v.id === repair.voiceId))
+        throw new Error('原角色模型不可用。请回到歌库，选择其他角色开始新学。');
+      await api.learn(repair);
+      setError({ text: '已安排这个角色重学。学完后再打开就能修音。', relearn: false });
     } catch (err) {
       setError({ text: (err as Error).message, relearn: false });
     }
+    setBusy(null);
   };
 
   const title = data ? `${data.title}${data.artist ? ` · ${data.artist}` : ''}` : '';
@@ -451,29 +580,82 @@ export function Editor({ id, onClose }: Props) {
       : '拖音符改音高 · 拖空白处框一段 · 空格试听 · ? 看快捷键';
 
   return (
-    <div className="sl-editor" role="dialog" aria-label="修音" onDragStart={(e) => e.preventDefault()}>
+    <div className={simple ? 'sl-editor is-simple' : 'sl-editor'} role="dialog" aria-label="修音" onDragStart={(e) => e.preventDefault()}>
+      <style>{easyStyle}</style>
       <header className="sl-ed-top">
-        <button className="sl-ed-back" onClick={close} title="回去"><Icon name="down" size={18} /></button>
+        <button className="sl-ed-back" onClick={close} disabled={!!busy} title="回去" aria-label="退出修音"><Icon name="down" size={18} /></button>
         <div className="sl-ed-title"><b>修音</b><span>{title}</span>{dirty ? <i title="有改动还没保存" /> : null}</div>
-        {data ? (
+        {data && <div className="sl-ed-switch" role="group" aria-label="修音模式">
+          <button aria-pressed={simple} disabled={!!busy || !!tune} title={tune ? '请先应用或取消对准调整' : undefined} onClick={() => changeMode(true)}>简单修音</button>
+          <button aria-pressed={!simple} disabled={!!busy} onClick={() => changeMode(false)}>专业修音</button>
+        </div>}
+        {data && !simple ? (
           <div className="sl-ed-key" title="整首升降几个半音（她唱的调）">
             <button onClick={() => setKey((k) => k - 1)}>−</button>
             <span>{keyText(key)}{key === data.state.autoKey ? <em>自动选的</em> : <em>自动选的是{keyText(data.state.autoKey)}</em>}</span>
             <button onClick={() => setKey((k) => k + 1)}>+</button>
           </div>
         ) : null}
-        {data ? <button className="sl-ed-save" disabled={!!busy || !dirty} onClick={() => void save()}>{dirty ? '保存这首' : '已保存'}</button> : null}
+        {data ? <button className="sl-ed-save" title={saveHint} disabled={!!busy || !dirty || unavailable || unsupported}
+          onClick={() => void save()}>{existing ? '打开已有版' : changedVoice ? '开始新学' : dirty ? '保存这首' : '已保存'}</button> : null}
       </header>
 
       {error ? (
         <div className="sl-ed-empty">
-          <p>{error.text}</p>
-          {error.relearn ? <button className="sl-btn sl-btn-primary" onClick={() => void relearn()}>重学一遍</button> : null}
+          <p role="status">{error.relearn && !repair ? (original?.bvid
+            ? '这首歌缺少分轨，无法确认原版本和角色。请回歌库选择来源和角色开始新学。'
+            : '这首本地歌曲缺少修音分轨，无法自动重学。请导入带分轨的版本。') : error.text}</p>
+          {repair && <button className="sl-btn sl-btn-primary" disabled={!!busy} onClick={() => void relearn()}>{busy || '重学并替换此版'}</button>}
         </div>
       ) : !data || !f0 || !raw ? (
         <div className="sl-ed-empty"><p>正在读这首歌的音高…</p></div>
       ) : (
         <>
+          {data.voices.length > 0 && <div className="sl-ed-cast">
+            <label>演唱角色
+              <select aria-label="演唱角色" value={voice} disabled={!!busy} onChange={e => {
+                stop();
+                setVoice(e.target.value);
+                setRate(e.target.value === saved.voice ? saved.rate : data.defaultRate);
+                setFocus(e.target.value === saved.voice ? saved.focus : true);
+                setMode('her');
+                setNote(e.target.value === saved.voice ? '已切回原角色。' : '可以先试听，原版会保留。');
+                e.target.blur();
+              }}>
+                {!data.voiceId && <option value="">{data.voiceMissing ? '原模型已移动，请选择角色' : data.voiceName || '原声音'}</option>}
+                {data.voices.map(v => <option key={v.id} value={v.id}>{v.name}
+                  {data.voices.some(x => x.name === v.name && x.id !== v.id) ? ' · ' + v.id : ''}
+                  {v.id === data.defaultVoice ? '（默认）' : ''}{v.id === saved.voice ? ' · 当前版'
+                    : editorVersion(songs, original, v.id) ? ' · 已学' : ''}</option>)}
+              </select>
+            </label>
+            {focus && indexed && <label>音色
+              <select aria-label="角色音色强度" value={rate} disabled={!!busy} onChange={e => {
+                stop(); setRate(Number(e.target.value)); setMode('her'); setNote(saveHint); e.target.blur();
+              }}>{strengths.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
+            </label>}
+            {!simple && <button disabled={!!busy || unavailable} onClick={() => {
+              if (playing) stop();
+              else {
+                const first = f0.findIndex(v => v > 0);
+                const from = sel ? sel.a / FPS : head.current || Math.max(0, first / FPS - .25);
+                void play('her', from, Math.min(data.durationSec, sel ? sel.b / FPS : from + 8));
+              }
+            }}>{playing ? '停止试听' : sel ? '试听选段' : '试听 8 秒'}</button>}
+            {simple && <button aria-pressed={focus} disabled={!!busy || unavailable} onClick={() => {
+              stop(); setFocus(!focus); setNote(focus ? '已保留原唱和声。' : '已突出角色音色。');
+            }}>突出角色音色 {focus ? '✓' : ''}</button>}
+            <small aria-live="polite">{busy || (changedVoice ? saveHint : '试听不会改动原曲')}</small>
+          </div>}
+          {simple && before ? <EasyEditor phrases={phrases} index={index} before={before} after={f0}
+            select={i => { stop(); setNote(null); setPosition(phrases[i].a); }}
+            apply={op => {
+              stop(); apply(op);
+              setNote(op.kind === 'shift' ? (op.semitones > 0 ? '已升高一个半音' : '已降低一个半音') + '，点「听效果」试听。' : '已轻微校准音高，点「听效果」试听。');
+            }}
+            undo={() => history(false)} redo={() => history(true)} canUndo={canUndo} canRedo={redo.length > 0}
+            busy={busy} playing={playing} mode={mode} listen={listen} time={() => preview.current?.time ?? 0}
+            unavailable={unavailable} message={note} saveHint={dirty ? saveHint : undefined} /> : <>
           <div className="sl-ed-bar">
             <div className="sl-ed-seg" title="工具">
               <button className={tool === 'select' ? 'is-on' : ''} onClick={() => setTool('select')} title="选择（V）">选择</button>
@@ -497,6 +679,13 @@ export function Editor({ id, onClose }: Props) {
                   {m === 'synth' ? '乐器音' : m === 'her' ? '她的声音' : m === 'stem' ? `听${STEMS[layer][0]}` : '歌库里的版本'}
                 </button>
               ))}
+            </div>
+            <div className="sl-ed-seg">
+              <button className={focus ? 'is-on' : ''} disabled={!!busy} aria-pressed={focus}
+                title="加强目标音色检索，关闭原唱和声。切换后按空格试听，保存后整首生效"
+                onClick={() => { stop(); setFocus(!focus); setMode('her'); setNote('已切换到她的声音，按空格试听'); }}>
+                突出角色音色 {focus ? '✓' : ''}
+              </button>
             </div>
             <div className="sl-ed-seg" title="缩放">
               <button onClick={() => roll.current?.zoom(1 / 1.5)} title={`缩小（${MOD}+滚轮）`}>−</button>
@@ -545,6 +734,7 @@ export function Editor({ id, onClose }: Props) {
               </div>
             </div>
           ) : null}
+          </>}
         </>
       )}
     </div>
@@ -607,7 +797,7 @@ function Roll(props: RollProps) {
     if (ms.length) {
       const lo = ms[Math.floor(ms.length * 0.05)], hi = ms[Math.floor(ms.length * 0.95)];
       v.top = Math.round((lo + hi) / 2 + rows() / 2);
-      v.t0 = Math.max(0, notes[0].a / FPS - 1.5);
+      v.t0 = Math.max(0, (sel?.a ?? notes[0].a) / FPS - 1.5);
     }
     tidy(); redraw();
   }, [notes.length > 0, H]); // eslint-disable-line react-hooks/exhaustive-deps

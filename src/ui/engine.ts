@@ -31,6 +31,16 @@ export interface PlayerState {
   editing: string | null;
   /** 大肥鱼在对话里改了哪首的音高（修音页开着那首就刷新） */
   edited: { songId: string; at: number } | null;
+  /** 「唱歌」面板是否挂载在前台；不在时由全局迷你播放条提供暂停键 */
+  panelOpen: boolean;
+}
+
+/** 人在别的页面（比如对话里等学歌）时，迷你播放条要显示的曲目；加载中先用队列里那首占位，避免切歌时闪一下 */
+export function dockSong(s: Pick<PlayerState, 'current' | 'panelOpen' | 'loading' | 'songs' | 'queue' | 'index'>): SongSummary | null {
+  if (s.panelOpen) return null;
+  if (s.current) return s.current;
+  if (!s.loading) return null;
+  return s.songs.find((x) => x.id === s.queue[s.index]) ?? null;
 }
 
 type Listener = () => void;
@@ -60,7 +70,7 @@ class Engine {
   state: PlayerState = {
     songs: [], queue: [], index: -1, current: null, loading: false, playing: false,
     duration: 0, volume: readVolume(), shuffle: false, repeat: 'all', error: null,
-    jobs: [], learnMissing: null, toast: null, studioAsk: 0, editing: null, edited: null,
+    jobs: [], learnMissing: null, toast: null, studioAsk: 0, editing: null, edited: null, panelOpen: false,
   };
   private jobTimer = 0;
   private seenDone = new Set<string>();
@@ -83,6 +93,11 @@ class Engine {
     this.audio.addEventListener('error', () => {
       if (this.state.current) this.set({ error: '这首放不出来（音频读不到）', playing: false });
     });
+  }
+
+  /** 「唱歌」面板挂载/卸载时同步；全局迷你播放条据此让位或出现 */
+  setPanelOpen(open: boolean): void {
+    if (this.state.panelOpen !== open) this.set({ panelOpen: open });
   }
 
   /** 学歌状态：有在学的每 1.5 秒问一次，没有就 8 秒一次 */
@@ -141,16 +156,18 @@ class Engine {
     this.set({ queue, index: at });
   }
 
-  async learn(req: { bvid: string; page?: number; title: string; artist?: string }): Promise<void> {
+  async learn(req: Parameters<typeof api.learn>[0]): Promise<boolean> {
     try {
-      await api.learn({ ...req, autoplay: true });
-      this.notify(`开始学《${req.title}》`);
+      const job = await api.learn({ ...req, autoplay: true });
+      this.notify(`已安排${job.take?.voiceName ?? ''}演唱《${req.title}》`);
       void this.pollJobs();
+      return true;
     } catch (err) {
       const msg = (err as Error).message;
       // 还没准备好：直接把学歌设置打开，那里有一键准备
-      if (/还没准备好|还没有她的声音|还缺模型/.test(msg)) this.set({ studioAsk: Date.now() });
+      if (/还没准备好|还没有|还缺模型/.test(msg)) this.set({ studioAsk: Date.now() });
       this.notify(msg);
+      return false;
     }
   }
 
@@ -314,6 +331,12 @@ class Engine {
     if (i < 0) { void this.playSong(id); return; }
     this.set({ index: i });
     void this.load(id, true);
+  }
+
+  /** 同时取消尚未完成的加载所预约的自动播放。 */
+  pause(): void {
+    this.playOnLoad = false;
+    this.audio.pause();
   }
 
   toggle(): void {

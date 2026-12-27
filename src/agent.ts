@@ -15,9 +15,12 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { matchesSong } from './search';
+import { groupSongs, sourceKey } from './songGroups';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { guessTitle, parseVideoRef } from './bili';
 import type { Job } from './learner';
+import { sourceMode } from './studio';
 import { detail, overview, toOp, type PitchChange } from './pitchdesk';
 import { pushCommand, runtime, started } from './runtime';
 import { PITCH_SKILL } from './pitchskill';
@@ -56,7 +59,7 @@ function tellSession(ctx: AgentContext, job: Job): void {
   }
   const took = job.startedAt && job.endedAt ? `（用时 ${clock((job.endedAt - job.startedAt) / 1000)}）` : '';
   const text = job.state === 'done'
-    ? `[唱歌插件] 《${job.title}》学会了${took}，播放器会自动放（正在放别的就排在下一首）。`
+    ? `[唱歌插件] 《${job.title}》学会了${took}，播放器会自动放（正在放别的就排在下一首）；窗口右边会浮出迷你播放条（可拖动、可收起），可以暂停。`
     : `[唱歌插件] 《${job.title}》没学成：${job.reason ?? '原因不明'}`;
   // 和 DSH 自己的用户消息一样：带 id 和 role，冻结
   void agent.followup(Object.freeze({ id: randomUUID(), role: 'user', content: [{ type: 'text', text }], source: { kind: 'dsh-singinglab' } }));
@@ -97,8 +100,8 @@ export function apply(ctx: AgentContext): void {
         s.prepareError ? `上次准备失败：${s.prepareError}` : '',
         s.env.gpu ? `显卡：${s.env.gpu.name}，${Math.round(s.env.gpu.memoryMB / 1024)} GB` : '',
         `她的声音：${s.voices.length ? s.voices.map((v) => v.name + (v.id === s.voice ? '（在用）' : '')).join('、') : '还没有（要一个 RVC 模型 .pth，用 singinglab_import_voice 导入）'}`,
-        `配方：${s.recipe.name}`,
-        `歌库：${songs.length} 首`,
+        `配方：${s.recipe.name}${s.mode === 'recipe' ? ' · ' + (!s.recipe.use.karaoke ? '本配方不拆和声' : s.preciseSeparation ? '精细分离已开' : '精细分离已关') : ''}`,
+        `歌库：${groupSongs(songs).length} 首 · ${songs.length} 个演唱版本`,
         running ? `正在学《${running.title}》：${running.label} ${Math.round(running.progress * 100)}%` : '',
         queued.length ? `排队：${queued.map((j) => `《${j.title}》`).join('、')}` : '',
         ended.length ? `最近学的：${ended.map((j) => `《${j.title}》${j.state === 'done' ? '学会了' : `没学成（${j.reason ?? '原因不明'}）`}`).join('；')}` : '',
@@ -137,6 +140,7 @@ export function apply(ctx: AgentContext): void {
     async execute(args: { path?: string; name?: string }) {
       const { studio } = await rt();
       const id = await studio.voices.importPath(String(args.path ?? ''), args.name ? String(args.name) : undefined);
+      await studio.useVoice(id);
       return `导入好了（${id}）。之后学歌用这个声音。`;
     },
   }), 'singinglab_import_voice');
@@ -149,12 +153,12 @@ export function apply(ctx: AgentContext): void {
     async execute(args: { query?: string }) {
       const { library, bili } = await rt();
       const q = String(args.query ?? '').trim();
-      const mine = (await library.list()).filter((s) => `${s.title} ${s.artist}`.toLowerCase().includes(q.toLowerCase().split(/\s+/)[0] ?? '')).slice(0, 5);
+      const mine = (await library.list()).filter((s) => matchesSong(s, q)).slice(0, 5);
       const ref = parseVideoRef(q);
       const hits = ref ? await bili.info(ref.bvid).then((i) => (i ? [{ bvid: i.bvid, title: i.title, up: i.up, durationSec: i.durationSec, views: 0, cover: i.cover }] : [])) : (await bili.search(q)) ?? [];
       return [
         `${mine.length ? `她会唱 ${mine.length} 首` : '她还不会唱'}；B 站上${hits.length ? `找到 ${Math.min(hits.length, 8)} 个` : '没找到'}。`,
-        mine.length ? `她已经会唱：\n${mine.map((s) => `- 《${s.title}》${s.artist ? ` ${s.artist}` : ''}（歌库 id：${s.id}）`).join('\n')}` : '她还不会唱这首。',
+        mine.length ? `她已经会唱：\n${mine.map((s) => `- 《${s.title}》${[s.who || s.artist, s.voice || s.voiceId].filter(Boolean).join(' · ')}（歌库 id：${s.id}）`).join('\n')}` : '她还不会唱这首。',
         hits.length ? `B 站上：\n${hits.slice(0, 8).map((h) => `- ${h.bvid}  ${h.title}  · ${h.up} · ${clock(h.durationSec)}${h.views ? ` · ${h.views} 播放` : ''}  （猜的歌名：${guessTitle(h.title, q)}）`).join('\n')}` : 'B 站上没搜到（或者搜索暂时用不了）。',
       ].join('\n\n');
     },
@@ -162,41 +166,52 @@ export function apply(ctx: AgentContext): void {
 
   reg(defineTool({
     name: 'singinglab_learn',
-    description: '让她学一首歌（B 站视频）：在用户电脑上分离人声、换成她的声音，一首大约 3 分钟（看显卡）。在后台学，学会了播放器会自动放（正在放别的就排到下一首），不用等它学完：告诉用户大概几分钟后会放，这一轮就可以结束。学完（或没学成）会在这个会话里收到一条「[唱歌插件]」消息。歌名要准（对歌词要用）。',
+    description: '让她学一首歌（B 站视频）：在用户电脑上分离人声、换成她的声音，一首大约 3 分钟（看显卡）。在后台学，学会了播放器会自动放（正在放别的就排到下一首），窗口右边会浮出迷你播放条（可拖动、可收起），可以暂停 / 下一首 / 打开播放器。不用等它学完：告诉用户大概几分钟后会放，这一轮就可以结束。学完（或没学成）会在这个会话里收到一条「[唱歌插件]」消息。歌名要准（对歌词要用）。',
     parameters: {
       bvid: { type: 'string', required: true, description: 'BV 号或视频链接' },
       title: { type: 'string', required: true, description: '歌名（干净的歌名，不要「MV」「高音质」这些）' },
       artist: { type: 'string', description: '原唱歌手（知道就填，对歌词更准）' },
       page: { type: 'number', description: '分 P（默认第 1 个）' },
-      relearn: { type: 'boolean', description: '已经会唱也重学一遍（以前学的歌没留修音要用的分轨，要修音得先重学；旧的那版学成之前一直在）' },
+      voice: { type: 'string', description: '这首用的角色全名（从 singinglab_status 里选），省略则用当前角色' },
+      sourceMode: { type: 'string', description: 'auto 自动判断，用户明确说纯清唱、干声时填 acapella，确定有伴奏且要强制分离填 mix' },
+      relearn: { type: 'boolean', description: '仅在用户明确同意替换某一版及其修音记录时填写 true。换模型直接新学，不传此项。' },
+      targetId: { type: 'string', description: '仅重学时必填，使用 singinglab_search 返回的确切歌库 id。' },
     },
     output: text,
-    async execute(args: { bvid?: string; title?: string; artist?: string; page?: number; relearn?: boolean }, exec?: { agent?: { id: string } }) {
+    async execute(args: { bvid?: string; title?: string; artist?: string; page?: number; relearn?: boolean; targetId?: string; voice?: string; sourceMode?: string }, exec?: { agent?: { id: string } }) {
       const { studio, learner } = await rt();
       const ref = parseVideoRef(String(args.bvid ?? ''));
       if (!ref) return '没认出 BV 号。';
-      const lack = await studio.check();
+      const mode = sourceMode(args.sourceMode);
+      const match = args.voice && (await studio.voices.list()).filter(v => v.name === args.voice || v.id === args.voice);
+      if (match && match.length !== 1) return '没有唯一匹配的角色，请在学歌设置里确认角色全名。';
+      const take = await studio.take(mode, match ? match[0].id : undefined);
+      const lack = await studio.check(take);
       if (lack) return `${lack}\n可以先调 singinglab_prepare。`;
-      const job = learner.learn({ bvid: ref.bvid, page: args.page ?? ref.page, title: String(args.title ?? ''), artist: args.artist, autoplay: !args.relearn, ...(args.relearn ? { relearn: true } : {}), ...(exec?.agent?.id ? { session: exec.agent.id } : {}) });
+      const source = ref.bvid + '-p' + (args.page ?? ref.page ?? 1);
+      const versions = (await runtime.library!.list()).filter(s => sourceKey(s) === source && s.voiceId === take?.voice);
+      if (args.relearn && !versions.some(s => s.id === args.targetId)) return '重学需要原来源和角色对应的歌库 id。请确认具体版本，换角色可以直接新学。';
+      if (!args.relearn && versions.length) return '这个角色已经学过该来源，可直接播放 ' + versions.map(s => s.id).join('、');
+      const job = learner.learn({ take, sourceMode: args.sourceMode ? mode : undefined, bvid: ref.bvid, page: args.page ?? ref.page, title: String(args.title ?? ''), artist: args.artist, autoplay: !args.relearn, ...(args.relearn ? { relearn: true, targetId: args.targetId } : {}), ...(exec?.agent?.id ? { session: exec.agent.id } : {}) });
       return job.state === 'queued' && learner.jobs.some((j) => j.state === 'running' && j.id !== job.id)
-        ? `排上了《${job.title}》，前面还有歌在学。在后台学，学会了会自动放，学完会告诉你，不用等。`
-        : `开始学《${job.title}》，在后台学，大约 3 分钟，学会了会自动放，学完会告诉你，不用等。`;
+        ? `排上了《${job.title}》，前面还有歌在学。在后台学，学会了会自动放，窗口右边会浮出迷你播放条（可拖动、可收起），可以暂停；学完会告诉你，不用等。`
+        : `开始学《${job.title}》，在后台学，大约 3 分钟，学会了会自动放，窗口右边会浮出迷你播放条（可拖动、可收起），可以暂停；学完会告诉你，不用等。`;
     },
   }), 'singinglab_learn');
 
   reg(defineTool({
     name: 'singinglab_play',
-    description: '放一首已经学会的歌：在用户的 DSH 网页里直接放出来（不用打开唱歌页面）。用户想看歌词和画面，对话里的卡片上有「去唱歌」按钮。',
+    description: '放一首已经学会的歌：在用户的 DSH 网页里直接放出来（不用打开唱歌页面）。放的时候窗口右边有迷你播放条（可拖动、可收起），可以暂停 / 下一首 / 打开播放器。用户想看歌词和画面，对话里的卡片上有「去唱歌」按钮。',
     parameters: { song: { type: 'string', required: true, description: '歌库 id（singinglab_search 给的），或者歌名' } },
     output: text,
     async execute(args: { song?: string }) {
       const { library } = await rt();
       const want = String(args.song ?? '').trim();
       const songs = await library.list();
-      const hit = songs.find((s) => s.id === want) ?? songs.find((s) => s.title === want) ?? songs.find((s) => s.title.includes(want) || want.includes(s.title));
+      const hit = songs.find((s) => s.id === want) ?? songs.find((s) => s.title === want) ?? songs.find((s) => matchesSong(s, want));
       if (!hit) return `歌库里没有「${want}」。可以先用 singinglab_search 找、singinglab_learn 学。`;
       pushCommand({ type: 'play', songId: hit.id });
-      return `在放《${hit.title}》。`;
+      return `在放《${hit.title}》${hit.voice ? ` · ${hit.voice}` : ''}。`;
     },
   }), 'singinglab_play');
 
@@ -205,7 +220,11 @@ export function apply(ctx: AgentContext): void {
     const { library } = await rt();
     const w = want.trim();
     const songs = await library.list();
-    return songs.find((s) => s.id === w) ?? songs.find((s) => s.title === w) ?? songs.find((s) => s.title.includes(w) || w.includes(s.title)) ?? null;
+    const exact = songs.find(s => s.id === w);
+    if (exact) return exact;
+    const hits = songs.filter(s => matchesSong(s, w));
+    if (hits.length > 1) throw new Error('找到多个版本，请用 singinglab_search 确认翻唱来源和角色后，按歌库 id 修音。');
+    return hits[0] ?? null;
   };
   const pitch = async (want: string) => {
     await runtime.ready;

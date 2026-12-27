@@ -11,15 +11,20 @@ import { spawn } from 'node:child_process';
 import { createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { constants, setPriority } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { Library, validId } from './library';
+import { Library, validId, versionId } from './library';
 import { organizeNewSong } from './organize';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import type { Bili } from './bili';
+import { parseVideoRef, type Bili } from './bili';
+import type { SourceMode, Take } from './studio';
 
 export type JobState = 'queued' | 'running' | 'done' | 'failed';
 
 export interface Job {
+  take?: Take;
+  sourceMode?: SourceMode;
+  vocalRoute?: 'lead' | 'vocals' | 'acapella';
+  preciseSeparation?: boolean;
   id: string;
   bvid: string;
   page: number;
@@ -39,12 +44,15 @@ export interface Job {
   session?: string;
   /** 已经会唱也重学一遍（修音页要的分轨以前没留） */
   relearn?: boolean;
+  targetId?: string;
   queuedAt: number;
   startedAt?: number;
   endedAt?: number;
 }
 
 export interface LearnRequest {
+  take?: Take;
+  sourceMode?: SourceMode;
   bvid: string;
   page?: number;
   title: string;
@@ -52,6 +60,31 @@ export interface LearnRequest {
   autoplay?: boolean;
   session?: string;
   relearn?: boolean;
+  /** 明确选择重学的版本。换角色时不要传。 */
+  targetId?: string;
+}
+
+function learningId(req: LearnRequest, page: number): string {
+  if (!/^BV[0-9A-Za-z]{10}$/.test(req.bvid) || !Number.isSafeInteger(page) || page < 1) throw new Error('视频编号或分 P 无效');
+  if (req.take && !req.take.voice) throw new Error('请选择演唱角色');
+  const base = versionId(req.bvid, page);
+  const id = versionId(req.bvid, page, req.take?.voice);
+  if (!req.relearn) {
+    if (req.targetId !== undefined) throw new Error('新学不能指定要替换的版本');
+    return id;
+  }
+  // 手动模式保留早期的 base 编号。受管模型必须给出精确目标，稍后再核对磁盘上的声线。
+  if (!req.take && req.targetId === undefined) return base;
+  if (req.targetId !== base && req.targetId !== id) throw new Error('请重新选择同一音源和角色的版本，换角色请开始新学');
+  return req.targetId;
+}
+
+function savedStamp(audio: string): string {
+  const dir = dirname(audio);
+  return [audio, join(dir, 'song.json'), join(dir, 'recipe.json'), join(dir, 'edit', 'edit.json')].map(path => {
+    const st = lstatSync(path, { throwIfNoEntry: false });
+    return st ? [st.ino, st.mtimeMs, st.size].join(':') : '';
+  }).join('|');
 }
 
 export interface LearnerOptions {
@@ -63,9 +96,9 @@ export interface LearnerOptions {
   script: string;
   maxSec(): number;
   /** 学歌还缺什么（环境没装、模型没下、没有声音……）；null = 能学 */
-  check(): Promise<string | null>;
+  check(take?: Take): Promise<string | null>;
   /** 学这一首用什么跑：配方模式现生成配置写进 out；手动模式用设置里填的 Python 和 sing.json */
-  plan(out: string): Promise<Plan>;
+  plan(out: string, take?: Take): Promise<Plan>;
   onChange(): void;
 }
 
@@ -134,7 +167,14 @@ export class Learner {
     try {
       const saved = JSON.parse(readFileSync(options.stateFile, 'utf8')) as Job[];
       // 上次没学完的（DSH 关了）重新排上
-      this.jobs = saved.map((j) => (j.state === 'running' ? { ...j, state: 'queued' as const, label: '排队中', progress: 0 } : j));
+      this.jobs = saved.map((j) => {
+        if (j.state === 'running') j = { ...j, state: 'queued', label: '排队中', progress: 0 };
+        // 旧队列的普通学歌可以迁移到角色专属编号。没有明确目标的旧重学任务不可自动替换。
+        if (j.state === 'queued' && !j.relearn && j.take?.voice && j.id === versionId(j.bvid, j.page)) {
+          j.id = versionId(j.bvid, j.page, j.take.voice);
+        }
+        return j;
+      });
     } catch { /* 第一次用 */ }
     void this.next();
   }
@@ -152,15 +192,20 @@ export class Learner {
 
   learn(req: LearnRequest): Job {
     const page = Math.max(1, Math.floor(req.page ?? 1));
-    const id = `${req.bvid}-p${page}`;
-    const active = this.jobs.find((j) => j.id === id && (j.state === 'queued' || j.state === 'running'));
+    const id = learningId(req, page);
+    const active = this.jobs.find((j) => (j.state === 'queued' || j.state === 'running') &&
+      (j.id === id || (j.bvid === req.bvid && j.page === page && j.take?.voice === req.take?.voice)));
     if (active) {
+      if (active.id !== id || !!req.relearn !== !!active.relearn || req.take?.voice !== active.take?.voice || req.sourceMode !== active.sourceMode) {
+        throw new Error('这首正在用其他设置学唱，请先在学歌记录里取消或等它唱完');
+      }
       if (req.autoplay) active.autoplay = true;
       if (req.session) active.session = req.session;
       return active;
     }
     this.jobs = this.jobs.filter((j) => j.id !== id);
     const job: Job = {
+      take: req.take, sourceMode: req.sourceMode, targetId: req.targetId,
       id, bvid: req.bvid, page, title: req.title.trim().slice(0, 60) || req.bvid, artist: (req.artist ?? '').trim().slice(0, 40), who: '', cover: '',
       state: 'queued', label: '排队中', progress: 0, autoplay: req.autoplay ?? true, ...(req.session ? { session: req.session } : {}), ...(req.relearn ? { relearn: true } : {}), queuedAt: Date.now(),
     };
@@ -220,21 +265,49 @@ export class Learner {
   }
 
   private async work(job: Job): Promise<void> {
-    const lack = await this.options.check();
+    // 重启恢复的持久化队列也要检查，不能把任意 ID 当成目标路径。
+    if (!validId(job.id) || job.id !== learningId(job, job.page)) throw new Error('学歌版本已变化，请重新选择角色学唱');
+    const lack = await this.options.check(job.take);
     if (lack) throw new Error(lack);
-    if (!validId(job.id) || !/^BV[0-9A-Za-z]{10}-p[1-9]\d*$/.test(job.id)) throw new Error('视频编号或分 P 无效');
     const library = new Library([this.options.songsDir]);
+    const songs = await library.list();
+    if (!job.relearn && job.take && songs.some(s => s.bvid === job.bvid && s.page === job.page && s.voiceId === job.take?.voice)) {
+      throw new Error('该角色已学过这个版本，请直接播放或在对应角色下选择重学');
+    }
     const previous = await library.audioPath(job.id);
     const learned = !!previous;
     const final = previous ? dirname(previous) : join(this.options.songsDir, job.id);
     if (lstatSync(final, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('歌曲目录不能是链接');
     if (!learned && existsSync(join(final, 'song.json'))) throw new Error('已有同名目录，请确认成品名为 mix.mp3 或只保留一个 MP3');
-    if (learned && !job.relearn) return; // 已经学会了
+    if (learned && !job.relearn) {
+      if (job.take || job.sourceMode) throw new Error('歌库已有这个版本，请选择其他角色开始新学，或明确选择重学');
+      return;
+    }
+    if (job.relearn) {
+      const song = await library.detail(job.id);
+      const ref = song && parseVideoRef(song.source);
+      if (!previous || !song || ref?.bvid !== job.bvid || song.page !== job.page) throw new Error('原版本已变化，请重新选择要重学的版本');
+      if (song.voiceId !== job.take?.voice || (!job.take && existsSync(join(final, 'recipe.json')))) {
+        throw new Error('原角色与所选角色不同或无法确认，已保留原版，请开始新学');
+      }
+    }
+    const stamp = previous && savedStamp(previous);
+    // 新角色先在隐藏目录中生成，防止 prepare.py 刚写出的 song.json 暂时占用旧版编号。
+    // 未学完保留该角色专属的下载和进度，下次重试复用。
+    const draft = job.take && !learned ? join(this.options.songsDir, '.learning-' + job.id) : final;
+    if (lstatSync(draft, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('歌曲目录不能是链接');
     // 重学：先学到旁边的 .relearn-<id>（歌库不列点开头的目录），学成了再换掉旧的；没学成旧的还在
-    const out = learned ? mkdtempSync(join(this.options.songsDir, `.relearn-${job.id}-`)) : final;
+    const out = learned ? mkdtempSync(join(this.options.songsDir, `.relearn-${job.id}-`)) : draft;
     try {
       await this.learnInto(job, out);
+      if (job.reason === '取消了') throw new Error(job.reason);
       if (!previous) {
+        if (out !== final) {
+          if (existsSync(final) || (await library.list()).some(s => s.bvid === job.bvid && s.page === job.page && s.voiceId === job.take?.voice)) {
+            throw new Error('学歌期间已有相同角色版本或同名目录，已保留原版');
+          }
+          renameSync(out, final);
+        }
         try {
           organizeNewSong(this.options.songsDir, job.id);
         } catch (err) {
@@ -243,7 +316,7 @@ export class Learner {
         }
         return;
       }
-      if (await library.audioPath(job.id) !== previous) throw new Error('重学期间歌曲位置变了，旧歌已保留');
+      if (await library.audioPath(job.id) !== previous || savedStamp(previous) !== stamp) throw new Error('重学期间原版有变动，旧歌已保留');
       this.replaceSong(out, previous);
     } finally {
       if (learned) rmSync(out, { recursive: true, force: true });
@@ -269,17 +342,26 @@ export class Learner {
       await pipeline(Readable.fromWeb(res.body as import('node:stream/web').ReadableStream), createWriteStream(`${audio}.part`));
       renameSync(`${audio}.part`, audio);
     }
-    this.patch(job, { progress: 3 / TOTAL, label: STEPS[1].label });
+    this.patch(job, { progress: 3 / TOTAL, label: job.sourceMode === 'acapella' ? '准备清唱人声' : STEPS[1].label });
     const meta = { title: job.title, artist: job.artist, source: `https://www.bilibili.com/video/${job.bvid}?p=${part.page}`, who: info.up };
-    const plan = await this.options.plan(out);
-    if (plan.remote) await this.prepareRemote(job, out, audio, { ...meta, source_title: info.title }, plan, maxSec);
+    const plan = await this.options.plan(out, job.take);
+    if (job.reason === '取消了') throw new Error(job.reason);
+    if (plan.remote) await this.prepareRemote(job, out, audio, { ...meta, source_title: info.title, source_mode: job.sourceMode }, plan, maxSec);
     else {
       await this.runPrepare(job, plan.python, [this.options.script, '--config', plan.config, '--audio', audio, '--out', out,
-        '--title', meta.title, '--artist', meta.artist, '--source', meta.source, `--source-title=${info.title}`, '--who', meta.who, '--max-sec', String(maxSec),
+        `--title=${meta.title}`, `--artist=${meta.artist}`, `--source=${meta.source}`, `--source-title=${info.title}`, `--who=${meta.who}`, '--max-sec', String(maxSec),
+        ...(!job.take && job.sourceMode ? [`--source-mode=${job.sourceMode}`] : []),
         ...(plan.key !== null ? ['--key', String(plan.key)] : [])], plan.env);
     }
     rmSync(audio, { force: true });
     if (!existsSync(join(out, 'song.json')) || !existsSync(join(out, 'mix.mp3'))) throw new Error('学完了却没有生成歌曲文件');
+    if (job.take) {
+      const file = join(out, 'song.json');
+      const metadata = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+      const ref = parseVideoRef(String(metadata.source ?? ''));
+      if (ref?.bvid !== job.bvid || (ref.page ?? 1) !== job.page) throw new Error('成品音源与学歌任务不符，未替换原版');
+      writeFileSync(file, JSON.stringify({ ...metadata, versionId: job.id, voiceId: job.take.voice, voice: job.take.voiceName || metadata.voice || job.take.voice }));
+    }
   }
 
   private replaceSong(out: string, previous: string): void {
@@ -335,7 +417,10 @@ export class Learner {
         buffer = lines.pop() ?? '';
         for (const raw of lines) {
           try {
-            const line = JSON.parse(raw) as { step?: string; state?: string; reason?: string };
+            const line = JSON.parse(raw) as { step?: string; state?: string; reason?: string; vocalRoute?: Job['vocalRoute']; preciseSeparation?: boolean };
+            if (line.step === 'source' && line.state === 'done') {
+              this.patch(job, { vocalRoute: line.vocalRoute, preciseSeparation: line.preciseSeparation });
+            }
             if (line.state === 'failed') reason = line.reason ?? '';
             const p = stepProgress(line);
             if (p) this.patch(job, p);

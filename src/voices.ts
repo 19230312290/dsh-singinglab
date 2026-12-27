@@ -15,7 +15,9 @@ export interface Voice {
   addedAt: number;
 }
 
-const ID = /^[\w.-]{1,60}$/;
+const ID = /^[\p{L}\p{N}_-][\p{L}\p{N}_. ·-]{0,79}$/u;
+// Windows 下用 PowerShell 生成的角色资料可能带 UTF-8 BOM。
+const readMeta = async (file: string) => JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
 
 export class Voices {
   constructor(private readonly dir: string) {}
@@ -25,11 +27,11 @@ export class Voices {
     const out: Voice[] = [];
     for (const id of names) {
       try {
-        const meta = JSON.parse(await readFile(join(this.dir, id, 'voice.json'), 'utf8'));
+        const meta = await readMeta(join(this.dir, id, 'voice.json'));
         const model = join(this.dir, id, 'model.pth');
         const index = join(this.dir, id, 'model.index');
-        if (!(await stat(model).catch(() => null))) continue;
-        out.push({ id, name: meta.name ?? id, model, ...((await stat(index).catch(() => null)) ? { index } : {}), indexRate: meta.indexRate, addedAt: meta.addedAt ?? 0 });
+        if (!(await stat(model).catch(() => null))?.isFile()) continue;
+        out.push({ id, name: meta.name ?? id, model, ...((await stat(index).catch(() => null))?.isFile() ? { index } : {}), indexRate: meta.indexRate, addedAt: meta.addedAt ?? 0 });
       } catch { /* 不是声音目录 */ }
     }
     return out.sort((a, b) => b.addedAt - a.addedAt);
@@ -37,7 +39,7 @@ export class Voices {
 
   async get(id: string | null): Promise<Voice | null> {
     const all = await this.list();
-    return all.find((v) => v.id === id) ?? all[0] ?? null;
+    return id === null ? all[0] ?? null : all.find((v) => v.id === id) ?? null;
   }
 
   private newId(name: string): string {
@@ -52,7 +54,7 @@ export class Voices {
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, kind === 'model' ? 'model.pth' : 'model.index'), bytes);
     const metaFile = join(dir, 'voice.json');
-    const meta = await readFile(metaFile, 'utf8').then(JSON.parse).catch(() => ({ name: name.replace(/\.(pth|index)$/i, ''), addedAt: Date.now() }));
+    const meta = await readMeta(metaFile).catch(() => ({ name: name.replace(/\.(pth|index)$/i, ''), addedAt: Date.now() }));
     await writeFile(metaFile, JSON.stringify(meta, null, 2));
     return vid;
   }
@@ -66,7 +68,12 @@ export class Voices {
     await copyFile(pth, join(dir, 'model.pth'));
     const folder = join(pth, '..');
     const idx = (await readdir(folder).catch(() => [] as string[])).filter((f) => /\.index$/i.test(f));
-    if (idx.length) await copyFile(join(folder, idx.length === 1 ? idx[0] : idx.find((f) => f.includes(basename(pth, '.pth'))) ?? idx[0]), join(dir, 'model.index'));
+    // 有多个角色时不能碰运气取目录里的第一份索引。
+    const stem = basename(pth).replace(/\.pth$/i, '').toLowerCase();
+    const exact = idx.find((f) => f.toLowerCase() === stem + '.index');
+    const related = idx.filter((f) => f.toLowerCase().includes(stem));
+    const match = exact ?? (idx.length === 1 ? idx[0] : related.length === 1 ? related[0] : null);
+    if (match) await copyFile(join(folder, match), join(dir, 'model.index'));
     await writeFile(join(dir, 'voice.json'), JSON.stringify({ name: name || basename(pth, '.pth'), addedAt: Date.now() }, null, 2));
     return vid;
   }
@@ -78,7 +85,8 @@ export class Voices {
 
   async rename(id: string, name: string): Promise<void> {
     const metaFile = join(this.dir, id, 'voice.json');
-    const meta = JSON.parse(await readFile(metaFile, 'utf8'));
+    if (!ID.test(id)) throw new Error('请重新选择声音');
+    const meta = await readMeta(metaFile);
     await writeFile(metaFile, JSON.stringify({ ...meta, name: name.slice(0, 40) }, null, 2));
   }
 }

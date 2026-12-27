@@ -24,14 +24,15 @@ export function resolveRecipe(catalog: Catalog, choice: RecipeChoice): { id: str
 }
 
 /** 这个配方要哪些模型（换声音总要 RVC 基础模型） */
-export function modelsFor(use: RecipeUse): string[] {
+export function modelsFor(use: RecipeUse, acapella = false): string[] {
+  if (acapella) return ['rvc-base'];
   return [use.separate, use.karaoke, use.dereverb, use.lyrics, 'rvc-base'].filter((x): x is string => !!x);
 }
 
 /** 生成 prepare.py 的配置；缺什么就抛出一句人话 */
-export async function buildConfig(catalog: Catalog, use: RecipeUse, shelf: Shelf, setup: Setup, voice: Voice | null): Promise<{ config: Record<string, unknown>; key: number | null }> {
+export async function buildConfig(catalog: Catalog, use: RecipeUse, shelf: Shelf, setup: Setup, voice: Voice | null, acapella = false): Promise<{ config: Record<string, unknown>; key: number | null }> {
   if (!voice) throw new Error('还没有她的声音：先在「学歌设置 → 声音」里导入一个 RVC 声音模型');
-  for (const id of modelsFor(use)) {
+  for (const id of modelsFor(use, acapella)) {
     if (!(await shelf.installed(id))) throw new Error(`还缺模型「${shelf.model(id)?.name ?? id}」，先在学歌设置里下载`);
   }
   // RVC 的两个基础模型要放在引擎目录里 Applio 认的位置
@@ -51,14 +52,14 @@ export async function buildConfig(catalog: Catalog, use: RecipeUse, shelf: Shelf
   const config: Record<string, unknown> = {
     msstPython: setup.python,
     msstDir: join(setup.codeDir, 'msst'),
-    separator: msst(use.separate),
-    ...(use.karaoke ? { karaoke: msst(use.karaoke) } : {}),
-    ...(use.dereverb ? { dereverb: msst(use.dereverb) } : {}),
+    ...(!acapella ? { separator: msst(use.separate) } : {}),
+    ...(!acapella && use.karaoke ? { karaoke: msst(use.karaoke) } : {}),
+    ...(!acapella && use.dereverb ? { dereverb: msst(use.dereverb) } : {}),
     rvcPython: setup.python,
     applioDir: join(setup.codeDir, 'applio'),
     rvcModel: voice.model,
     rvcIndex: voice.index ?? '',
-    ...(use.lyrics ? { whisperModel: shelf.path(use.lyrics) } : {}),
+    ...(use.lyrics && (!acapella || await shelf.installed(use.lyrics)) ? { whisperModel: shelf.path(use.lyrics) } : {}),
     pitchFix: use.pitch,
     indexRate: voice.indexRate ?? 0.3,
     protect: 0.33,

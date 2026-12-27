@@ -34,6 +34,7 @@ import soundfile as sf
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import prepare as P  # noqa: E402  SR、backing_shift、shift_backing、mix_song、mouth_of
+import voice_focus  # noqa: E402
 
 SR16 = 16000
 HOP = 160            # 10 ms
@@ -79,6 +80,8 @@ def applio(cfg: dict):
 
 
 def voice(cfg: dict):
+    if not Path(cfg["rvcModel"]).is_file():
+        raise RuntimeError("原角色的模型已移动，请在修音页重新选择声音")
     core = applio(cfg)
     vc = core.import_voice_converter()
     vc.get_vc(cfg["rvcModel"], 0)  # 同一个模型不会重复加载
@@ -96,7 +99,8 @@ def render(cfg: dict, y16: np.ndarray, plan: np.ndarray, key: int) -> tuple[np.n
     index = cfg.get("rvcIndex", "") or ""
     _plan["f0"] = plan
     try:
-        out = vc.vc.pipeline(model=vc.hubert_model, net_g=vc.net_g, sid=0, audio=x, pitch=int(key), f0_method="rmvpe", file_index=index,
+        with voice_focus.require_retrieval(index, cfg.get("voiceFocus")):
+            out = vc.vc.pipeline(model=vc.hubert_model, net_g=vc.net_g, sid=0, audio=x, pitch=int(key), f0_method="rmvpe", file_index=index,
                              index_rate=float(cfg.get("indexRate", 0.3)) if index else 0, pitch_guidance=vc.use_f0, volume_envelope=0.25,
                              version=vc.version, protect=float(cfg.get("protect", 0.33)), f0_autotune=False, f0_autotune_strength=1.0,
                              proposed_pitch=False, proposed_pitch_threshold=155.0)
@@ -108,9 +112,19 @@ def render(cfg: dict, y16: np.ndarray, plan: np.ndarray, key: int) -> tuple[np.n
     return out.astype(np.float32), int(vc.tgt_sr)
 
 
+def stamp(path: Path):
+    try:
+        st = path.stat()
+        return st.st_ino, st.st_mtime_ns, st.st_size
+    except FileNotFoundError:
+        return None
+
+
 def dry16(d: Path) -> np.ndarray:
-    k = ("dry16", str(d))
+    k = ("dry16", str(d), stamp(d / "dry.flac"))
     if k not in _cache:
+        for old in [x for x in _cache if x[0] == "dry16"]:
+            del _cache[old]
         _cache[k] = librosa.load(d / "dry.flac", sr=SR16, mono=True)[0].astype(np.float32)
     return _cache[k]
 
@@ -164,11 +178,11 @@ def load44(path: Path) -> np.ndarray:
     return y
 
 
-def _get_acc(d: Path, bs: int, key: int) -> np.ndarray:
-    k = ("acc", str(d), bs)
+def _get_acc(d: Path, bs: int, focus: bool = False) -> np.ndarray:
+    k = ("acc", str(d), bs, focus, stamp(d / "inst.mp3"), stamp(d / "back.mp3"))
     if k not in _cache:
         inst = load44(d / "inst.mp3") * 0.6
-        if (d / "back.mp3").exists():
+        if not focus and (d / "back.mp3").exists():
             back = load44(d / "back.mp3") * 0.4
             n = max(len(inst), len(back))
             inst = np.pad(inst, ((0, n - len(inst)), (0, 0))) + np.pad(back, ((0, n - len(back)), (0, 0)))
@@ -181,13 +195,13 @@ def _get_acc(d: Path, bs: int, key: int) -> np.ndarray:
     return _cache[k]
 
 
-def accomp(d: Path, key: int) -> dict:
+def accomp(d: Path, key: int, focus=False) -> dict:
     bs = P.backing_shift(int(key))
-    out = d / f"accomp{bs:+d}.mp3"
+    out = d / f"accomp{bs:+d}{'-solo' if focus else ''}.mp3"
     if not out.exists():
-        y = _get_acc(d, bs, key)
+        y = _get_acc(d, bs, focus)
         tmp = d / f"accomp{bs:+d}.tmp.wav"
-        sf.write(tmp, np.clip(y, -1, 1), P.SR, subtype="PCM_16")
+        sf.write(tmp, y, P.SR, subtype="FLOAT")
         P.run(["ffmpeg", "-v", "error", "-y", "-i", str(tmp), "-c:a", "libmp3lame", "-q:a", "3", str(out)])
         tmp.unlink(missing_ok=True)
     return {"file": str(out), "shift": bs}
@@ -197,8 +211,15 @@ def to44(y: np.ndarray, sr: int) -> np.ndarray:
     return librosa.resample(y, orig_sr=sr, target_sr=P.SR) if sr != P.SR else y
 
 
-def phrase(d: Path, cfg_path: str, start: float, end: float, f0: np.ndarray, key: int) -> dict:
-    cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
+def edit_config(cfg_path, override=None):
+    cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8-sig"))
+    if override:
+        cfg.update(override)
+    return cfg
+
+
+def phrase(d: Path, cfg_path: str, start: float, end: float, f0: np.ndarray, key: int, focus=None, override=None) -> dict:
+    cfg = voice_focus.options(edit_config(cfg_path, override), focus)
     y = dry16(d)
     dur = len(y) / SR16
     a, b = max(0.0, start - PAD), min(dur, end + PAD)
@@ -209,13 +230,15 @@ def phrase(d: Path, cfg_path: str, start: float, end: float, f0: np.ndarray, key
     active = voc[np.abs(voc) > 0.01]
     if len(active):
         voc = voc * (10 ** (VOICE_RMS_DB / 20) / max(float(np.sqrt(np.mean(active ** 2))), 1e-4))
-    acc = _get_acc(d, P.backing_shift(int(key)), key)[int(a * P.SR):int(b * P.SR)]
+    acc = _get_acc(d, P.backing_shift(int(key)), cfg["voiceFocus"])[int(a * P.SR):int(b * P.SR)]
     n = min(len(acc), len(voc))
     mix = acc[:n] + voc[:n, None]
     peak = float(np.abs(mix).max())
     if peak > 0.95:
         mix *= 0.95 / peak
-    fade = int(0.02 * P.SR)
+    fade = min(n // 2, int(0.02 * P.SR))
+    if not fade:
+        raise RuntimeError("这段太短，请重新框选")
     ramp = np.linspace(0, 1, fade)[:, None]
     mix[:fade] *= ramp; mix[-fade:] *= ramp[::-1]
     out = d / "phrase.wav"
@@ -223,40 +246,80 @@ def phrase(d: Path, cfg_path: str, start: float, end: float, f0: np.ndarray, key
     return {"file": str(out), "start": round(a, 3), "end": round(a + n / P.SR, 3), "renderSec": round(took, 2)}
 
 
-def warm(d: Path, cfg_path: str, key: int) -> dict:
-    voice(json.loads(Path(cfg_path).read_text(encoding="utf-8")))
-    _get_acc(d, P.backing_shift(int(key)), key)
+def warm(d: Path, cfg_path: str, key: int, focus=None) -> dict:
+    cfg = voice_focus.options(json.loads(Path(cfg_path).read_text(encoding="utf-8-sig")), focus)
+    voice(cfg)
+    _get_acc(d, P.backing_shift(int(key)), cfg["voiceFocus"])
     dry16(d)
     return {}
 
 
-def save(d: Path, cfg_path: str, f0: np.ndarray, key: int) -> dict:
+def mix_target(song_dir: Path) -> Path:
+    files = [p for p in song_dir.iterdir() if p.suffix.lower() == ".mp3" and not p.name.startswith(".") and not p.is_symlink() and p.is_file()]
+    mix = next((p for p in files if p.name.lower() == "mix.mp3"), None)
+    if mix is not None:
+        return mix
+    if len(files) != 1:
+        raise RuntimeError("无法确定要保存的音频，请把目标文件命名为 mix.mp3")
+    return files[0]
+
+
+def publish_mix(target: Path, audio: Path, metadata: dict) -> None:
+    """先暂存所有新文件。最后替换 MP3，Windows 占用或写入失败时恢复旧的角色和歌曲资料。"""
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".singinglab-save-") as folder:
+        stage = Path(folder)
+        shutil.copyfile(audio, stage / "mix.mp3")
+        for dest, data in metadata.items():
+            shutil.copyfile(dest, stage / ("old-" + dest.name))
+            (stage / dest.name).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        changed = []
+        try:
+            for dest in metadata:
+                (stage / dest.name).replace(dest)
+                changed.append(dest)
+            (stage / "mix.mp3").replace(target)
+        except OSError:
+            for dest in reversed(changed):
+                (stage / ("old-" + dest.name)).replace(dest)
+            raise
+
+
+def save(d: Path, cfg_path: str, f0: np.ndarray, key: int, focus=None, override=None) -> dict:
     """整首重新转她的声音，和试听用的同一份伴奏（已经移好调、按学歌时的音量混好和声）混在一起。
     中间文件放本机临时目录：歌库常在 Windows 盘上（WSL 里读写很慢）"""
-    cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
+    recipe = edit_config(cfg_path, override)
+    cfg = voice_focus.options(recipe, focus)
     song_dir = d.parent
+    if override and Path(cfg_path).resolve() != (song_dir / "recipe.json").resolve():
+        raise RuntimeError("换声只适用于歌库中独立保存的配方")
+    target = mix_target(song_dir)
+    song_file = song_dir / "song.json"
+    tracked = [target, song_file, d / "dry.flac", Path(cfg_path)]
+    original = [stamp(p) for p in tracked]
+    song = json.loads(song_file.read_text(encoding="utf-8-sig"))
     t = time.time()
     voc, sr = render(cfg, dry16(d), f0, key)
-    work = Path(tempfile.mkdtemp(prefix="singinglab-save-"))
-    try:
-        cover = work / "cover.wav"
-        sf.write(cover, voc, sr, subtype="PCM_16")
-        acc = work / "acc.wav"
-        sf.write(acc, np.clip(_get_acc(d, P.backing_shift(int(key)), key), -1, 1), P.SR, subtype="PCM_16")
-        tmp = work / "mix.mp3"
-        graph = ("[0:a]aresample=44100,loudnorm=I=-16:TP=-2:LRA=11,aformat=channel_layouts=stereo[v];"
-                 "[v][1:a]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95[m]")  # 和 prepare.mix_song 一样，伴奏 0.6、和声 0.4 已经乘过了
-        P.run(["ffmpeg", "-v", "error", "-y", "-i", str(cover), "-i", str(acc), "-filter_complex", graph, "-map", "[m]", "-c:a", "libmp3lame", "-q:a", "2", str(tmp)])
-        shutil.copy(tmp, song_dir / "mix.mp3.new")
-        (song_dir / "mix.mp3.new").replace(song_dir / "mix.mp3")
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
-    song_file = song_dir / "song.json"
-    song = json.loads(song_file.read_text(encoding="utf-8"))
+    if not len(voc) or not np.isfinite(voc).all() or np.max(np.abs(voc)) < 1e-5:
+        raise RuntimeError("角色没有唱出有效声音，原版已保留")
     song["keyShift"] = int(key)
+    song.update(voiceFocus=cfg["voiceFocus"], indexRate=cfg["indexRate"], voice=cfg.get("voice", ""))
     song["mouth"] = P.mouth_of(to44(voc, sr))
     song["editedAt"] = int(time.time() * 1000)
-    song_file.write_text(json.dumps(song, ensure_ascii=False), encoding="utf-8")
+    metadata = {song_file: song}
+    if override:
+        recipe["voiceFocus"] = cfg["voiceFocus"]
+        metadata[Path(cfg_path)] = recipe
+    with tempfile.TemporaryDirectory(prefix="singinglab-save-") as folder:
+        work = Path(folder)
+        cover = work / "cover.wav"
+        sf.write(cover, voc, sr, subtype="FLOAT")
+        acc = work / "acc.wav"
+        sf.write(acc, _get_acc(d, P.backing_shift(int(key)), cfg["voiceFocus"]), P.SR, subtype="FLOAT")
+        tmp = work / "mix.mp3"
+        P.mix_song(cover, acc, None, tmp, premixed=True)
+        if not target.is_file() or mix_target(song_dir) != target or [stamp(p) for p in tracked] != original:
+            raise RuntimeError("渲染时歌曲文件变了，请重新打开这首歌")
+        publish_mix(target, tmp, metadata)
     return {"sec": round(time.time() - t, 1), "editedAt": song["editedAt"]}
 
 
@@ -270,13 +333,13 @@ def handle(msg: dict) -> dict:
     if cmd == "spec":
         return spec(d, msg["layer"])
     if cmd == "warm":
-        return warm(d, msg["cfg"], int(msg.get("key", 0)))
+        return warm(d, msg["cfg"], int(msg.get("key", 0)), msg.get("voiceFocus"))
     if cmd == "accomp":
-        return accomp(d, int(msg.get("key", 0)))
+        return accomp(d, int(msg.get("key", 0)), msg.get("voiceFocus", False))
     if cmd == "phrase":
-        return phrase(d, msg["cfg"], float(msg["start"]), float(msg["end"]), f0_of(msg["f0"]), int(msg.get("key", 0)))
+        return phrase(d, msg["cfg"], float(msg["start"]), float(msg["end"]), f0_of(msg["f0"]), int(msg.get("key", 0)), msg.get("voiceFocus"), msg.get("override"))
     if cmd == "save":
-        return save(d, msg["cfg"], f0_of(msg["f0"]), int(msg.get("key", 0)))
+        return save(d, msg["cfg"], f0_of(msg["f0"]), int(msg.get("key", 0)), msg.get("voiceFocus"), msg.get("override"))
     raise RuntimeError(f"不认识的命令 {cmd}")
 
 
