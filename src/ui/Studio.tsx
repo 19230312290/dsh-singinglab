@@ -23,12 +23,15 @@ interface StudioState {
   recipes: Array<{ id: string; name: string; note: string }>;
   steps: Array<{ id: string; name: string; optional?: boolean; patch?: boolean; why?: string }>;
   models: Array<{ id: string; step: string; name: string; note: string; license: string; installed: boolean; bytes: number; downloading?: { done: number; total: number }; error?: string }>;
-  voices: Array<{ id: string; name: string; index?: string }>;
+  voices: Array<{ id: string; name: string; index: boolean }>;
   voice: string | null;
   voiceFocus: boolean;
   preciseSeparation: boolean;
+  focusRate: number;
   mirror: boolean;
 }
+
+export const strengths = [[.75, '自然'], [.85, '均衡'], [.95, '更像角色']] as const;
 
 const gb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(b / 1e6))} MB`);
 
@@ -36,21 +39,69 @@ export function StudioPanel({ open, onClose }: { open: boolean; onClose: () => v
   const [s, setS] = useState<StudioState | null>(null);
   const [advanced, setAdvanced] = useState(false);
   const [msg, setMsg] = useState('');
-  const timer = useRef(0);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const request = useRef(0);
+  const pending = useRef(false);
 
   const load = async () => {
+    if (pending.current) return;
+    const seq = ++request.current;
     try {
-      const r = await fetch(`${BASE}/studio`).then((x) => x.json());
-      if (r.ok) setS(r);
-    } catch { /* 下次再问 */ }
+      const r = await fetch(`${BASE}/studio`, { cache: 'no-store' }).then((x) => x.json());
+      if (!r.ok) throw new Error('设置读取失败');
+      if (seq === request.current) {
+        setS(r);
+        setError(prev => prev === '设置暂时读不到，正在重试' ? '' : prev);
+      }
+    } catch { if (seq === request.current) setError('设置暂时读不到，正在重试'); }
   };
   useEffect(() => {
     if (!open) return;
     void load();
-    const tick = () => { void load(); timer.current = window.setTimeout(tick, s?.preparing ? 1000 : 2500); };
-    timer.current = window.setTimeout(tick, 1000);
-    return () => clearTimeout(timer.current);
+    const timer = window.setInterval(load, s?.preparing ? 1000 : 3000);
+    return () => { clearInterval(timer); ++request.current; };
   }, [open, s?.preparing]);
+
+  // 禁止旧轮询结果盖掉刚确认的选择。关闭窗口后请求仍完成，结果也在播放器中提示。
+  const change = async (action: () => Promise<void>, message: string) => {
+    if (pending.current) return;
+    ++request.current;
+    pending.current = true;
+    setError(''); setMsg(''); setSaving(true);
+    try {
+      await action();
+      setMsg(message);
+      getEngine().notify(message);
+    } catch (err) {
+      const message = '未能保存，' + (err as Error).message;
+      setError(message);
+      getEngine().notify(message);
+    } finally {
+      pending.current = false;
+      await load();
+      setSaving(false);
+    }
+  };
+  const update = (patch: Partial<StudioState>, message: string) => change(async () => {
+    const r = await post('settings', patch);
+    if (!r.ok || !Object.entries(patch).every(([k, v]) => r.settings?.[k] === v)) throw new Error(r.error || '请稍后再试');
+    setS(prev => prev && { ...prev, ...patch });
+  }, message);
+  const useVoice = async (id: string) => {
+    const r = await post('voice-use', { id });
+    if (!r.ok || r.voice !== id) throw new Error(r.error || '角色选择失败');
+  };
+  const current = s?.voices.find(v => v.id === s.voice);
+  const split = !!s?.recipe.use.karaoke;
+  const precision = !split ? '当前配方跳过分离' : s?.preciseSeparation ? '精细分离已开启' : '精细分离已关闭';
+  const close = () => { setMsg(''); setError(''); onClose(); };
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
 
   if (!open) return null;
   const downloading = s?.models.filter((m) => m.downloading) ?? [];
@@ -58,28 +109,34 @@ export function StudioPanel({ open, onClose }: { open: boolean; onClose: () => v
 
   const upload = async (files: FileList | null) => {
     if (!files?.length) return;
-    const pth = [...files].find((f) => /\.pth$/i.test(f.name));
-    const idx = [...files].find((f) => /\.index$/i.test(f.name));
-    if (!pth) { setMsg('要一个 .pth 文件（RVC 声音模型），.index 可以一起拖进来'); return; }
-    setMsg(`正在导入 ${pth.name}……`);
-    const up = (f: File, kind: string, id?: string) => fetch(`${BASE}/voice?kind=${kind}&name=${encodeURIComponent(f.name)}${id ? `&id=${id}` : ''}`, { method: 'POST', body: f }).then((r) => r.json());
-    const a = await up(pth, 'model');
-    if (!a.ok) { setMsg(`导入失败：${a.error}`); return; }
-    if (idx) await up(idx, 'index', a.id);
-    setMsg(`导入好了：${pth.name.replace(/\.pth$/i, '')}`);
-    void load();
+    const models = [...files].filter(f => /\.pth$/i.test(f.name));
+    const indexes = [...files].filter(f => /\.index$/i.test(f.name));
+    if (models.length !== 1 || indexes.length > 1) { setError('一次选一个角色的 .pth，配套的 .index 可以一起选'); return; }
+    const [pth] = models, [idx] = indexes;
+    const up = async (file: File, kind: string, id?: string) => {
+      const path = `${BASE}/voice?kind=${kind}&name=${encodeURIComponent(file.name)}${id ? '&id=' + encodeURIComponent(id) : ''}`;
+      const r = await fetch(path, { method: 'POST', body: file }).then(x => x.json());
+      if (!r.ok) throw new Error(file.name + ' ' + (r.error ?? '导入失败'));
+      return r.id;
+    };
+    await change(async () => {
+      const id = await up(pth, 'model');
+      if (idx) await up(idx, 'index', id);
+      await useVoice(id);
+    }, '已导入并选用 ' + pth.name.replace(/\.pth$/i, ''));
   };
 
   return (
-    <div className="sl-modal sl-studio-wrap" onClick={onClose}>
-      <div className="sl-studio" onClick={(e) => e.stopPropagation()}>
+    <div className="sl-modal sl-studio-wrap" onClick={close}>
+      <div className="sl-studio" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="学歌设置">
         <div className="sl-studio-head">
           <div>
             <div className="sl-studio-title">学歌设置</div>
-            <div className="sl-studio-sub">{s ? (s.mode === 'manual' ? '用的是你自己的学歌环境（手动模式）' : s.ready ? '一切就绪，可以学歌了' : '还差几样，一键补上') : '……'}</div>
+            <div className="sl-studio-sub">{s ? (s.mode === 'manual' ? '正在使用自定义配置文件' : s.ready ? '新歌和重学时使用，已排队的歌保持原设置。' : '完成准备后就能学歌') : '正在读取设置…'}</div>
           </div>
-          <button className="sl-ctl sl-small" onClick={onClose} title="关上"><Icon name="close" size={18} /></button>
+          <button className="sl-ctl sl-small" onClick={close} aria-label="关闭学歌设置"><Icon name="close" size={18} /></button>
         </div>
+        {error && <div role="alert" className="sl-save-error">{error}</div>}
 
         {s && s.mode === 'recipe' ? (
           <>
@@ -116,39 +173,43 @@ export function StudioPanel({ open, onClose }: { open: boolean; onClose: () => v
             ) : null}
 
             <section className="sl-studio-card">
-              <div className="sl-studio-h">她的声音</div>
-              {s.voices.length ? (
-                <div className="sl-voices">
-                  {s.voices.map((v) => (
-                    <button key={v.id} className={`sl-voice ${v.id === s.voice ? 'is-on' : ''}`} onClick={() => { void post('voice-use', { id: v.id }).then(load); }}>
-                      <Icon name="fish" size={16} /> {v.name}{v.index ? '' : <em> · 没有 .index</em>}
-                    </button>
-                  ))}
-                </div>
-              ) : <div className="sl-studio-sub">学歌要一个 RVC 声音模型（.pth，最好带上同名的 .index）。</div>}
-              {s.mode === 'recipe' ? <>
-                <label className="sl-focus">
-                  <input type="checkbox" checked={s.voiceFocus} onChange={(e) => {
-                    void post('settings', { voiceFocus: e.target.checked }).then(load).catch(() => setMsg('保存音色设置失败'));
-                  }} /> 新歌突出她的音色
+              <div className="sl-studio-h sl-voice-heading">默认演唱角色
+                <span>{current ? '已选 ' + current.name : '请选择声音'}</span>
+              </div>
+              <div className="sl-voices">
+                {s.voices.map(v => <button key={v.id} disabled={saving} aria-pressed={v.id === s.voice}
+                  className={`sl-voice ${v.id === s.voice ? 'is-on' : ''}`}
+                  onClick={() => void change(() => useVoice(v.id), '已保存 · ' + v.name)}>
+                  {v.id === s.voice && '✓ '}{v.name}
+                </button>)}
+                <label className="sl-drop" onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); void upload(e.dataTransfer.files); }}>
+                  <input aria-label="导入角色" disabled={saving} type="file" multiple accept=".pth,.index" onChange={e => { void upload(e.target.files); e.target.value = ''; }} />
+                  ＋ 导入角色
                 </label>
-                <div className="sl-studio-sub">关闭原唱和声，有 .index 时加强目标音色检索。旧歌可在修音页单独切换。</div>
-                <label className="sl-focus">
-                  <input type="checkbox" disabled={!s.recipe.use.karaoke} checked={!!s.recipe.use.karaoke && s.preciseSeparation} onChange={e => {
-                    void post('settings', { preciseSeparation: e.target.checked }).then(load).catch(() => setMsg('保存分离设置失败'));
-                  }} /> 精细分离主唱和和声
-                </label>
-                <div className="sl-studio-sub">{s.recipe.use.karaoke
-                  ? '多次分离取平均，适合和声较重的歌。耗时更长，学新歌或重学时生效。'
-                  : '当前配方没有拆分主唱，请切换到推荐配方。'}</div>
-              </> : null}
-              <label className="sl-drop" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); void upload(e.dataTransfer.files); }}>
-                <input type="file" multiple accept=".pth,.index" onChange={(e) => void upload(e.target.files)} />
-                把 .pth（和 .index）拖到这里，或者点这里选文件
-              </label>
-              {msg ? <div className="sl-studio-sub">{msg}</div> : null}
+              </div>
+              <div className="sl-studio-sub">{current ? current.index ? '已配对声音索引，可调节音色强度。' : '只有声音模型。导入配套的 .index 后可加强音色。' : '选择或拖入一个角色的 .pth 文件，可附带同一角色的 .index。'}</div>
             </section>
-
+            <section className="sl-studio-card sl-voice-settings">
+              <label className="sl-preference">
+                <span><strong>突出角色音色</strong><small>去掉原唱和声，让所选的声音更清楚。</small></span>
+                <span className="sl-switch"><input aria-label="突出角色音色" disabled={saving} type="checkbox" checked={s.voiceFocus}
+                  onChange={e => void update({ voiceFocus: e.target.checked }, e.target.checked ? '已保存 · 突出角色音色' : '已保存 · 保留原唱和声')} /><i/></span>
+              </label>
+              {current?.index && s.voiceFocus && <div className="sl-strength">
+                <div className="sl-seg">{strengths.map(([value, label]) =>
+                  <button key={value} disabled={saving} className={s.focusRate === value ? 'is-on' : ''} aria-pressed={s.focusRate === value}
+                    onClick={() => void update({ focusRate: value }, '已保存 · ' + label)}>{label}</button>)}</div>
+                <small>{s.focusRate >= .95 ? '更贴近角色，咬字可能变闷。' : s.focusRate <= .75 ? '保留更多原唱的发音细节。' : '兼顾角色音色和咬字。'}</small>
+              </div>}
+              <label className="sl-preference">
+                <span><strong>精细分离主唱和和声</strong><em>{!split ? '已跳过' : s.preciseSeparation ? '已开启' : '已关闭'}</em>
+                  <small>{split ? '和声多时分得更细，学歌会久一些。纯清唱自动跳过。' : '当前配方不拆和声。切回推荐配方会沿用上次的开关。'}</small>
+                </span>
+                <span className="sl-switch"><input type="checkbox" aria-label="精细分离主唱和和声" checked={s.preciseSeparation} disabled={saving || !split}
+                  onChange={e => void update({ preciseSeparation: e.target.checked }, '已保存 · 精细分离' + (e.target.checked ? '已开启' : '已关闭'))}/><i/></span>
+              </label>
+            </section>
+            <div className="sl-saved-caption" role="status">{saving ? '正在写入设置…' : (msg && split ? msg : precision) + ' · 更改自动保存，关闭窗口后仍有效'}</div>
             <button className="sl-adv-toggle" onClick={() => setAdvanced((v) => !v)}>{advanced ? '收起高级设置' : '高级设置：配方、模型货架'}</button>
             {advanced ? <Advanced s={s} reload={load} /> : null}
           </>

@@ -9,9 +9,11 @@
 中间文件留在 <out>/work，同一步已有结果就跳过；成功后删掉 work，只留 song.json、mix.mp3，
 和修音页要用的 <out>/edit（干声、原人声、和声、伴奏、测到的和修过的音高；配置 keepEdit: false 就不留）。
 配置见 sing.example.json。没配 karaoke、dereverb 就跳过这一步。
+sourceMode 取 auto（默认）、mix 或 acapella；--source-mode 可单次覆盖。
 """
 
 import argparse
+import quality
 import voice_focus
 import hashlib
 import json
@@ -171,6 +173,13 @@ def rvc(cfg: dict, source: Path, out: Path, key: int, plan: Path | None) -> None
          *(["--voice-focus"] if cfg.get("voiceFocus") else []), *(["--f0-npy", str(plan)] if plan else [])])
     if not out.is_file() or not sf.info(out).frames:
         raise RuntimeError("换声没有生成有效音频，请检查声音模型和可用显存")
+    peak = 0.0
+    for block in sf.blocks(out, blocksize=SR, dtype="float32"):
+        if not np.isfinite(block).all():
+            raise RuntimeError("换声结果含无效采样，请检查声音模型")
+        peak = max(peak, float(np.max(np.abs(block))))
+    if peak < 1e-5:
+        raise RuntimeError("换声后没有听到歌声，请检查声音模型和音源")
 
 
 def missing_lead(v: np.ndarray, l: np.ndarray, b: np.ndarray) -> list[tuple[int, int]]:
@@ -197,7 +206,7 @@ def missing_lead(v: np.ndarray, l: np.ndarray, b: np.ndarray) -> list[tuple[int,
     return spans
 
 
-def rescue_lead(vocals: Path, lead: Path, back: Path) -> dict:
+def rescue_lead(vocals: Path, lead: Path, back: Path, *, allow_fallback=False) -> dict:
     """从和声里补主唱，前后主唱的声像足够明确时，只补同一声像上的成分。"""
     voc, sr = sf.read(vocals, dtype="float32", always_2d=True)
     n, hop = len(voc), sr // 20
@@ -220,7 +229,8 @@ def rescue_lead(vocals: Path, lead: Path, back: Path) -> dict:
         energy = np.add.reduceat(np.mean(x * x, axis=1), starts)
         return 10 * np.log10(energy / np.minimum(hop, n - starts) + 1e-18)
 
-    spans = missing_lead(level(voc), level(ld), level(bk))
+    voice_level = level(voc)
+    spans = missing_lead(voice_level, level(ld), level(bk))
     g = np.zeros(n, dtype=np.float32)
     regions = []
     for a, b in spans:
@@ -258,17 +268,27 @@ def rescue_lead(vocals: Path, lead: Path, back: Path) -> dict:
                             remove = (remove @ axis)[:, None] * axis
             ld[lo:hi] += add * gain
             bk[lo:hi] -= remove * gain
+    active = voice_level > max(np.percentile(voice_level, 95) - 30, -75)
+    lost = float(np.mean((level(ld) - voice_level)[active] < -10)) if active.any() else 0.
+    fallback = allow_fallback and lost > quality.MAX_LEAD_LOST
+    if fallback:
+        # 仍有伴奏，不能把原曲直接送去换声。退回已经分出来的人声，不再叠加原唱和声。
+        ld = voc
+        bk.fill(0)
+    if spans or fallback:
         sf.write(lead, ld, sr, subtype="FLOAT")
-    if spans or residual:
+    if spans or residual or fallback:
         sf.write(back, bk, sr, subtype="FLOAT")
     return {"rescuedSec": round(float(g.sum()) / sr, 2), "residualBack": residual,
+            "leadLost": round(lost, 3), **({"fallback": "leadLost"} if fallback else {}),
             "spans": [[a / 20, min(b / 20, n / sr)] for a, b in spans]}
 
 
-def pitch_fix(cfg: dict, dry: Path, vocals: Path, back: Path, out: Path) -> dict:
+def pitch_fix(cfg: dict, dry: Path, vocals: Path, back: Path | None, out: Path) -> dict:
     """干声音高里被和声拉低一个八度的地方升回去（pitch_fix.py），返回每一层改了多少。原始测量存在 out 旁边的 raw.npy"""
     text = run([cfg["rvcPython"], str(Path(__file__).with_name("pitch_fix.py")), "--applio", cfg["applioDir"],
-                "--dry", str(dry), "--vocals", str(vocals), "--back", str(back), "--out", str(out), "--raw-out", str(out.with_name("raw.npy"))])
+                "--dry", str(dry), "--vocals", str(vocals), *(["--back", str(back)] if back else []),
+                *([] if cfg.get("pitchFix", True) else ["--measure-only"]), "--out", str(out), "--raw-out", str(out.with_name("raw.npy"))])
     return json.loads([line for line in text.splitlines() if line.startswith("{")][-1])
 
 
@@ -318,7 +338,7 @@ def mix_song(cover: Path, inst: Path, back: Path | None, out: Path, *, premixed=
     run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", graph, "-map", "[m]", "-c:a", "libmp3lame", "-q:a", "2", str(out)])
 
 
-def keep_edit(work: Path, out: Path, key: int, scores: dict, focus=False) -> None:
+def keep_edit(work: Path, out: Path, key: int, scores: dict, focus=False, *, has_back=True) -> None:
     """修音页要用的：学歌每一步的分轨（原曲、伴奏、人声、主唱、和声、干声，看频谱、对比着听）、没移调的伴奏、测到的和修过的音高。干声无损（重新转她的声音用）"""
     edit = out / "edit"; edit.mkdir(parents=True, exist_ok=True)
     mp3 = lambda src, dst: run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-c:a", "libmp3lame", "-q:a", "2", str(dst)])
@@ -328,11 +348,16 @@ def keep_edit(work: Path, out: Path, key: int, scores: dict, focus=False) -> Non
     mp3(work / "inst.wav", edit / "inst.mp3")        # 伴奏
     if (work / "lead.wav").exists():
         mp3(work / "lead.wav", edit / "lead.mp3")    # 去掉和声：主唱（还没去混响）
-    if (work / "back.wav").exists():
+    if has_back and (work / "back.wav").exists():
         mp3(work / "back.wav", edit / "back.mp3")
+    else:
+        (edit / "back.mp3").unlink(missing_ok=True)
     for name in ("raw.npy", "pitch.npy"):
+        target = edit / ("plan.npy" if name == "pitch.npy" else name)
         if (work / name).exists():
-            shutil.copy(work / name, edit / ("plan.npy" if name == "pitch.npy" else name))
+            shutil.copy(work / name, target)
+        else:
+            target.unlink(missing_ok=True)
     (edit / "edit.json").write_text(json.dumps({"format": 1, "autoKey": key, "key": key, "keyScores": scores, "ops": [], "voiceFocus": focus}, ensure_ascii=False), encoding="utf-8")
 
 
@@ -348,7 +373,7 @@ def resume_steps(work: Path, audio: Path, cfg: dict, key: int | None, max_sec: f
     manifest = work / "resume.json"
     with audio.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256")
-    digest.update(json.dumps([3, cfg, key, max_sec], sort_keys=True).encode())
+    digest.update(json.dumps([4, cfg, key, max_sec], sort_keys=True).encode())
     signature = digest.hexdigest()
     try:
         saved = json.loads(manifest.read_text(encoding="utf-8"))
@@ -393,36 +418,62 @@ def main() -> None:
     ap.add_argument("--title", default=""); ap.add_argument("--artist", default=""); ap.add_argument("--source", default=""); ap.add_argument("--who", default="")
     ap.add_argument("--max-sec", type=float, default=360); ap.add_argument("--key", type=int)
     ap.add_argument("--source-title", default="")
+    ap.add_argument("--source-mode", choices=("auto", "mix", "acapella"))
     ap.add_argument("--meta", help="JSON 文件：title、artist、source、who（远程学歌用，避开命令行转义）")
     a = ap.parse_args()
     if a.meta:
         for k, v in json.loads(Path(a.meta).read_text(encoding="utf-8")).items():
             setattr(a, k, v)
     cfg = voice_focus.options(json.loads(Path(a.config).read_text(encoding="utf-8-sig")))
+    mode = a.source_mode or cfg.get("sourceMode", "auto")
+    if mode not in ("auto", "mix", "acapella"):
+        ap.error("sourceMode 应为 auto、mix 或 acapella")
+    cfg["sourceMode"] = mode
     out = Path(a.out); work = out / "work"; work.mkdir(parents=True, exist_ok=True)
     step, times = resume_steps(work, Path(a.audio), cfg, a.key, a.max_sec)
 
     mix_path = work / "mix.wav"
     step("load", mix_path, lambda: run(["ffmpeg", "-v", "error", "-y", "-i", a.audio, "-t", str(a.max_sec), "-ac", "2", "-ar", str(SR), "-c:a", "pcm_f32le", str(mix_path)]))
 
-    voc_path = work / "vocals.wav"
-    step("separate", voc_path, lambda: shutil.copy(pick(msst(cfg, cfg["separator"], mix_path, work / "sep"), "vocals"), voc_path))
+    if sf.info(mix_path).duration < .3:
+        emit(step="quality", state="failed", reason="音源太短，请换一段完整的歌声")
+        sys.exit(1)
+
+    voc_path, mode_path = work / "vocals.wav", work / "source-mode.txt"
+    def separate():
+        src = mix_path
+        if mode != "acapella":
+            src = pick(msst(cfg, cfg["separator"], mix_path, work / "sep"), "vocals")
+            if mode == "auto" and quality.is_acapella(mix_path, src):
+                src = mix_path
+        shutil.copy(src, voc_path)
+        mode_path.write_text("acapella" if src == mix_path else "mix")
+    step("separate", voc_path, separate, mode_path)
+    acapella = mode_path.read_text() == "acapella"
     vocal = librosa.load(voc_path, sr=SR, mono=True)[0]
+    if not np.isfinite(vocal).all() or not len(vocal) or np.max(np.abs(vocal)) < 1e-5:
+        reason = "没有听到有效人声，请检查音源"
+        if not acapella:
+            reason += "。若是无伴奏录音，请选「清唱」再试"
+        emit(step="quality", state="failed", reason=reason)
+        sys.exit(1)
     gate = analyze_singing(vocal)
-    emit(step="gate", state="done", **gate)
+    del vocal
 
     lead_path, back_path = work / "lead.wav", work / "back.wav"
-    if cfg.get("karaoke"):
+    split = bool(cfg.get("karaoke")) and not acapella
+    precise = split and cfg.get("preciseSeparation", True) is not False
+    if split:
         rescued_path = work / "rescue.json"
         def karaoke() -> None:
-            done = msst(cfg, cfg["karaoke"], voc_path, work / "kar", augment=cfg.get("preciseSeparation", False))
+            done = msst(cfg, cfg["karaoke"], voc_path, work / "kar", augment=precise)
             shutil.copy(pick(done, "vocals"), lead_path)
             backing = next((p for p in done.rglob("*.wav") if p.stem.lower() in ("instrumental", "other")), None)
             if backing:
                 shutil.copy(backing, back_path)
             else:
                 back_path.unlink(missing_ok=True)
-            rescued_path.write_text(json.dumps(rescue_lead(voc_path, lead_path, back_path)))
+            rescued_path.write_text(json.dumps(rescue_lead(voc_path, lead_path, back_path, allow_fallback=mode == "auto")))
         step("karaoke", lead_path, karaoke, back_path, rescued_path)
         rescued = json.loads(rescued_path.read_text())
         emit(step="rescue", state="done", sec=rescued["rescuedSec"])
@@ -431,12 +482,19 @@ def main() -> None:
         back_path.unlink(missing_ok=True)
         shutil.copy(voc_path, lead_path)
 
+    fallback = bool(rescued.get("fallback"))
+    has_back = split and not fallback
+    route = {"sourceModeRequested": mode, "sourceMode": "acapella" if acapella else "mix",
+             "vocalRoute": "acapella" if acapella else "lead" if has_back else "vocals", "preciseSeparation": precise}
+    emit(step="source", state="done", **route)
+
     dry_path = work / "dry.wav"
-    if cfg.get("dereverb"):
+    if cfg.get("dereverb") and not acapella:
         step("dereverb", dry_path, lambda: shutil.copy(pick(msst(cfg, cfg["dereverb"], lead_path, work / "drv"), "noreverb"), dry_path))
     else:
         shutil.copy(lead_path, dry_path)
 
+    emit(step="gate", state="done", **gate)
     dry = librosa.load(dry_path, sr=SR, mono=True)[0]
     # 歌词：网易云按歌名找，语音识别核对是不是这首，对齐到干声，给舞台的文字 PV 用。找不到、对不上都只是没字幕，不影响学歌
     t = time.time()
@@ -459,13 +517,13 @@ def main() -> None:
         lines, found = [], {"found": False, "reason": f"{type(err).__name__}: {err}"[:200]}
     times["lyrics"] = round(time.time() - t, 1)
     emit(step="lyrics", state="done", lines=len(lines), **found)
-    # 修音高要和声轨判断有没有第二个声部，没拆主唱和声就不修
+    # 清唱和回退的人声只测基频、校验短尖峰，不做基于第二声部的八度判断。
     plan_path, fixed = work / "pitch.npy", {}
-    if back_path.exists() and cfg.get("pitchFix", True):
+    if acapella or fallback or (has_back and cfg.get("pitchFix", True)):
         try:
             report = work / "pitch.json"
             def measure_pitch():
-                report.write_text(json.dumps(pitch_fix(cfg, dry_path, voc_path, back_path, plan_path)))
+                report.write_text(json.dumps(pitch_fix(cfg, dry_path, voc_path, back_path if has_back else None, plan_path)))
             step("pitch", plan_path, measure_pitch, work / "raw.npy", report)
             fixed = json.loads(report.read_text())
         except RuntimeError as err:  # 修音高出错就按测到的音高唱，不能让整首歌学不成
@@ -479,34 +537,43 @@ def main() -> None:
         plan_path.unlink(missing_ok=True)
         (work / "raw.npy").unlink(missing_ok=True)
     # 定调放在修音高后面：用修好的音高算她每个调要唱的音；没有就自己测
+    plan = np.load(plan_path) if plan_path.exists() else None
+    estimated = None
+    if plan is None and (a.key is None or acapella or fallback):
+        estimated = sung_f0(dry)
     if a.key is not None:
         key, median, scores = a.key, 0.0, {}
     else:
-        has_plan = plan_path.exists()
-        key, median, scores = choose_key(np.load(plan_path) if has_plan else sung_f0(dry), hop_ms=10 if has_plan else 20,
+        key, median, scores = choose_key(plan if plan is not None else estimated, hop_ms=10 if plan is not None else 20,
                                          focus=cfg["voiceFocus"], target_hz=cfg.get("voiceTargetHz") if cfg["voiceFocus"] else None)
     emit(step="key", state="done", key=key, medianHz=round(median), score=scores.get(str(key)))
     # 学崩了就不往下做：报一句原因（插件原样交给她），非 0 退出，不写 song.json
-    import quality
-    checked = quality.measure(work, np.load(plan_path) if plan_path.exists() else None)
-    broken = quality.verdict(checked, sf.info(str(mix_path)).duration)
+    # RMVPE 不可用时仍校验清唱的音高，不能因指定固定调而绕过质检。
+    check_pitch = np.repeat(estimated, 2) if plan is None and (acapella or fallback) else plan
+    checked = quality.measure(work, check_pitch)
+    broken = quality.verdict(checked, sf.info(str(mix_path)).duration, acapella=acapella)
     if broken:
+        if not acapella:
+            broken += "。若是无伴奏录音，请选「清唱」再试"
         emit(step="quality", state="failed", reason=broken, **checked)
         sys.exit(1)
     emit(step="quality", state="done", **checked)
     cv_path = work / "cover.wav"
     step("rvc", cv_path, lambda: rvc(cfg, dry_path, cv_path, key, plan_path if plan_path.exists() else None))
 
-    mix, _ = sf.read(mix_path, dtype="float32"); voc, _ = sf.read(voc_path, dtype="float32")
+    mix, _ = sf.read(mix_path, dtype="float32")
+    voc = mix if acapella else sf.read(voc_path, dtype="float32")[0]
     n = min(len(mix), len(voc))
     inst_path = work / "inst.wav"
-    sf.write(inst_path, mix[:n] - voc[:n], SR, subtype="FLOAT")
+    # 修音页按伴奏长度对齐试听，清唱存等长的静音轨，绝不叠入原声或旧和声。
+    inst = np.zeros_like(mix) if acapella else mix[:n] - voc[:n]
+    sf.write(inst_path, inst, SR, subtype="FLOAT")
     # 移调之前把修音页要的存下来（伴奏、和声都是原调的）
     if cfg.get("keepEdit", True):
-        keep_edit(work, out, key, scores, cfg["voiceFocus"])
-    if cfg["voiceFocus"]:
+        keep_edit(work, out, key, scores, cfg["voiceFocus"], has_back=has_back)
+    if cfg["voiceFocus"] or not has_back:
         back_path = None
-    if backing_shift(key):
+    if not acapella and backing_shift(key):
         shift_backing(inst_path, backing_shift(key))
         if back_path and back_path.exists():
             # 原调和声是拆分缓存的一部分，混音失败后重试也不能再次移调。
@@ -515,7 +582,7 @@ def main() -> None:
             back_path = shifted
     t = time.time()
     mono = mix[:n].mean(1)
-    rhythm = beats_of((mix[:n] - voc[:n]).mean(1))
+    rhythm = beats_of(mono if acapella else inst.mean(1))
     sections = sections_of(mono, rhythm["downbeats"])
     mouth = mouth_of(librosa.load(cv_path, sr=SR, mono=True)[0])
     times["analyze"] = round(time.time() - t, 1); emit(step="analyze", state="done", sec=times["analyze"], bpm=rhythm["bpm"])
@@ -526,7 +593,7 @@ def main() -> None:
 
     song = {"format": 1, "title": a.title, "artist": a.artist, "source": a.source, "who": a.who, "durationSec": round(n / SR, 2), "keyShift": key, "keyScores": scores, "quality": checked, "leadRescue": rescued, "pitchFix": fixed, "model": Path(cfg["rvcModel"]).stem,
             **rhythm, "sections": sections, "lyrics": lines, "lyricsFrom": found, "mouthHz": MOUTH_HZ, "mouth": mouth, "singingScore": gate["score"], "timings": times}
-    song.update(sourceTitle=a.source_title, voiceFocus=cfg["voiceFocus"], indexRate=cfg["indexRate"], voice=cfg.get("voice", ""))
+    song.update(sourceTitle=a.source_title, voiceFocus=cfg["voiceFocus"], indexRate=cfg["indexRate"], voice=cfg.get("voice", ""), **route)
     (out / "song.json").write_text(json.dumps(song, ensure_ascii=False), encoding="utf-8")
     if not cfg.get("keepWork"):
         shutil.rmtree(work, ignore_errors=True)

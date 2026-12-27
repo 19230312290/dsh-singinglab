@@ -18,7 +18,7 @@ export function useCardPosition() {
   const start = useRef<{ id: number; dx: number; dy: number } | null>(null);
   const style: CSSProperties | undefined = point ? {
     left: `calc(${point.x * 100}% + ${10 - point.x * 20}px)`,
-    top: `calc(${point.y * 100}% + ${64 - point.y * 74}px)`,
+    top: `calc(${point.y * 100}% + ${64 - point.y * 74}px + var(--sl-extra-top, 0px) * ${1 - point.y} - var(--sl-extra-bottom, 0px) * ${point.y})`,
     translate: `${-point.x * 100}% ${-point.y * 100}%`,
     bottom: 'auto', right: 'auto',
   } : undefined;
@@ -38,9 +38,12 @@ export function useCardPosition() {
     if (!s || s.id !== e.pointerId || !el?.parentElement) return;
     const pane = el.parentElement.getBoundingClientRect();
     const box = el.getBoundingClientRect();
+    const css = getComputedStyle(el);
+    const top = 64 + (parseFloat(css.getPropertyValue('--sl-extra-top')) || 0);
+    const bottom = 10 + (parseFloat(css.getPropertyValue('--sl-extra-bottom')) || 0);
     setPoint({
       x: unit((e.clientX - pane.left - s.dx - 10) / Math.max(1, pane.width - box.width - 20)),
-      y: unit((e.clientY - pane.top - s.dy - 64) / Math.max(1, pane.height - box.height - 74)),
+      y: unit((e.clientY - pane.top - s.dy - top) / Math.max(1, pane.height - box.height - top - bottom)),
     });
   };
   const finish = (e: PointerEvent<HTMLElement>) => {

@@ -7,6 +7,7 @@
  */
 
 import crypto from 'node:crypto';
+import { coverQuery, fold } from './search';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const TIMEOUT_MS = 10_000;
@@ -114,7 +115,34 @@ export class Bili {
     return async () => `${base}?${signWbi(params, (await this.auth()).mixinKey)}`;
   }
 
-  async search(query: string, page = 1, retry = true): Promise<VideoHit[] | null> {
+  async search(query: string, page = 1): Promise<VideoHit[] | null> {
+    const cover = coverQuery(query);
+    const simple = cover ? [cover.singer, cover.title].join(' ') : query;
+    const hits = new Map<string, VideoHit>();
+    const matches = (h: VideoHit) => cover && fold(h.title).includes(fold(cover.title))
+      && fold(h.title + ' ' + h.up).includes(fold(cover.singer));
+    let received = false;
+    for (const keyword of new Set([simple, query])) {
+      const result = await this.searchPage(keyword, page);
+      if (!result) continue;
+      received = true;
+      for (const hit of result) hits.set(hit.bvid, hit);
+      if (result.some(matches)) break;
+    }
+    if (!received) return null;
+    const target = fold(query);
+    const terms = query.split(/\s+/).map(fold).filter(Boolean);
+    const score = (h: VideoHit) => {
+      const title = fold(h.title);
+      if (title === target) return 4;
+      if (matches(h)) return 3;
+      if (title.includes(target)) return 2;
+      return Number(terms.every((t) => title.includes(t) || fold(h.up).includes(t)));
+    };
+    return [...hits.values()].sort((a, b) => score(b) - score(a)).slice(0, 20);
+  }
+
+  private async searchPage(query: string, page: number, retry = true): Promise<VideoHit[] | null> {
     const body = await this.get<{ result?: any[] }>(this.signed('https://api.bilibili.com/x/web-interface/wbi/search/type', {
       search_type: 'video', keyword: query, page,
     }));
@@ -122,10 +150,10 @@ export class Bili {
     if (retry && (body?.code !== 0 || !body.data?.result?.length)) {
       this.session = null;
       await new Promise((r) => setTimeout(r, 1200));
-      return this.search(query, page, false);
+      return this.searchPage(query, page, false);
     }
     if (body?.code !== 0) return null;
-    return (body.data?.result ?? []).filter((v) => v?.bvid).slice(0, 20).map((v): VideoHit => ({
+    return (body.data?.result ?? []).filter((v) => v?.bvid).map((v): VideoHit => ({
       bvid: v.bvid,
       title: clean(v.title, 90),
       up: clean(v.author, 30),
@@ -162,6 +190,8 @@ export class Bili {
 
 /** 视频标题 → 像歌名的样子：去掉【】里的、去掉「MV」「官方」「高音质」这类词。搜的词出现在标题里就直接用搜的词 */
 export function guessTitle(videoTitle: string, query = ''): string {
+  const cover = coverQuery(videoTitle);
+  if (cover && /cover\s+by|翻唱\s*[:：]/i.test(videoTitle)) return cover.title.slice(0, 40);
   const q = query.trim();
   if (q && q.length <= 20 && videoTitle.toLowerCase().includes(q.toLowerCase())) return q;
   const t = videoTitle

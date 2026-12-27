@@ -52,6 +52,8 @@ function JobRow({ job }: { job: Job }) {
       <img className="sl-job-cover" src={api.coverUrl(job.id)} alt="" onError={(e) => { (e.target as HTMLImageElement).style.visibility = 'hidden'; }} />
       <div className="sl-job-text">
         <div className="sl-job-title">{job.title}</div>
+        {job.take && <div className="sl-job-sub">{job.take.voiceName} · {job.vocalRoute === 'acapella' || job.sourceMode === 'acapella' ? '纯清唱'
+          : job.vocalRoute === 'vocals' ? '整轨人声' : job.preciseSeparation ? '精细分离' : job.sourceMode === 'mix' ? '有伴奏' : '自动判断'}</div>}
         <div className="sl-job-sub">
           {job.state === 'running' ? `${job.label} · ${Math.round(job.progress * 100)}%`
             : job.state === 'queued' ? '排队中'

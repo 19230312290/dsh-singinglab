@@ -30,7 +30,7 @@
  */
 
 import { createReadStream } from 'node:fs';
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
@@ -41,11 +41,12 @@ import { EditWorker, b64, editDir, hasEdit, readEditState, readNpy, writeEditSta
 import { Learner } from './learner';
 import type { RecipeChoice } from './recipe';
 import { loadCatalog } from './shelf';
-import { Studio } from './studio';
+import { sourceMode, Studio } from './studio';
 import { pushCommand, runtime, setStarted } from './runtime';
 import { compose } from './pitch';
 import { Library, validId } from './library';
 import { registerLyricsImport } from './lyricsImport';
+import { saveAsVersion } from './editVersion';
 
 export const name = 'dsh-singinglab';
 export const inject = ['connection'];
@@ -73,12 +74,13 @@ export interface Settings {
   /** 用哪个声音（空 = 最新导入的那个） */
   voice: string | null;
   voiceFocus: boolean;
+  focusRate: number;
   preciseSeparation: boolean;
   /** 模型镜像（我们在 ModelScope 上的），空 = 用目录里写的 */
   mirror: string;
 }
 
-const DEFAULTS: Settings = { libraries: [], python: '', config: '', remote: '', maxSec: 600, songsDir: '', recipe: { id: 'recommended' }, voice: null, voiceFocus: true, preciseSeparation: false, mirror: '' };
+const DEFAULTS: Settings = { libraries: [], python: '', config: '', remote: '', maxSec: 600, songsDir: '', recipe: { id: 'recommended' }, voice: null, voiceFocus: true, focusRate: 0.85, preciseSeparation: true, mirror: '' };
 
 const dataDir = join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'dsh-singinglab');
 /** lib/index.js 旁边的 ../assets */
@@ -103,7 +105,8 @@ function normalize(raw: any): Settings {
     songsDir: str(raw?.songsDir, DEFAULTS.songsDir),
     recipe: raw?.recipe && typeof raw.recipe.id === 'string' ? { id: raw.recipe.id, ...(raw.recipe.custom ? { custom: raw.recipe.custom } : {}) } : DEFAULTS.recipe,
     voiceFocus: raw?.voiceFocus !== false,
-    preciseSeparation: raw?.preciseSeparation === true,
+    preciseSeparation: raw?.preciseSeparation !== false,
+    focusRate: Number.isFinite(raw?.focusRate) ? Math.min(.95, Math.max(.75, raw.focusRate)) : DEFAULTS.focusRate,
     voice: typeof raw?.voice === 'string' && raw.voice ? raw.voice : null,
     mirror: str(raw?.mirror, DEFAULTS.mirror),
   };
@@ -146,23 +149,37 @@ export function apply(ctx: HostContext): void {
   const bili = new Bili();
   let learner: Learner | null = null;
   let studio: Studio | null = null;
-  const save = async () => {
-    await mkdir(dataDir, { recursive: true });
-    await writeFile(settingsFile, JSON.stringify(settings, null, 2));
+  // 按到达顺序合并增量。写入成功后才对外发布，磁盘失败不会把内存中的开关变成「已保存」。
+  let saving = Promise.resolve();
+  const save = (patch: Partial<Settings>) => {
+    const operation = saving.then(async () => {
+      const next = normalize({ ...settings, ...patch });
+      await mkdir(dataDir, { recursive: true });
+      const temp = settingsFile + '.' + process.pid + '.tmp';
+      try {
+        await writeFile(temp, JSON.stringify(next, null, 2));
+        await rename(temp, settingsFile);
+      } finally {
+        await rm(temp, { force: true }).catch(() => {});
+      }
+      settings = next;
+    });
+    saving = operation.catch(() => {});
+    return operation;
   };
   const ready = (async () => {
     settings = await readSettings();
     await mkdir(songsDirOf(settings), { recursive: true }).catch(() => {});
     library.setDirs(libraryDirs(settings));
-    studio = new Studio(await loadCatalog(join(assetsDir, 'catalog.json')), dataDir, engineDir, () => settings, () => {});
+    studio = new Studio(await loadCatalog(join(assetsDir, 'catalog.json')), dataDir, engineDir, () => settings, () => {}, (voice) => save({ voice }));
     const st = studio;
     learner = new Learner(bili, {
       songsDir: songsDirOf(settings),
       stateFile: join(dataDir, 'jobs.json'),
       script: join(assetsDir, 'sing', 'prepare.py'),
       maxSec: () => settings.maxSec,
-      check: () => st.check(),
-      plan: (out) => st.plan(out),
+      check: (take) => st.check(take),
+      plan: (out, take) => st.plan(out, take),
       onChange: () => {},
     });
     Object.assign(runtime, { studio, learner, library, bili });
@@ -216,6 +233,14 @@ export function apply(ctx: HostContext): void {
     return { dir, edit: editDir(dir), rt: await studio!.editRuntime(dir) };
   };
   const f0In = (s: unknown) => (typeof s === 'string' && s.length < 4_000_000 ? s : null);
+  const editVoice = async (body: { voiceId?: string; focusRate?: number }, managed: boolean) => {
+    if (!managed || !body.voiceId) return;
+    const v = await studio!.voices.get(body.voiceId);
+    if (!v) throw new Error('选中的角色已移除，请重新选择');
+    const rate = body.focusRate;
+    return { voice: v.name, voiceId: v.id, rvcModel: v.model, rvcIndex: v.index ?? '', indexRate: v.indexRate ?? .3,
+      focusRate: typeof rate === 'number' && rate >= .75 && rate <= .95 ? rate : settings.focusRate };
+  };
   /** 学歌每一步的分轨（按流水线的顺序）；以前学的歌可能只有其中几轨 */
   const STEMS: Array<[string, string, string]> = [
     ['orig', 'orig.mp3', 'audio/mpeg'], ['inst', 'inst.mp3', 'audio/mpeg'], ['vocals', 'vocals.mp3', 'audio/mpeg'],
@@ -251,8 +276,15 @@ export function apply(ctx: HostContext): void {
       const [raw, plan, state, song] = await Promise.all([readNpy(join(edit, 'raw.npy')), readNpy(join(edit, 'plan.npy')), readEditState(dir), lyrics.detail(id!)]);
       if (!raw) return json({ ok: false, error: '没有测到的音高' }, 500);
       // 后台先把声音模型、移好调的伴奏准备好（排在队里，第一句试听会等它）
-      void worker.call(rt, { cmd: 'warm', dir: edit, cfg: rt.cfg, key: state.key, voiceFocus: state.voiceFocus }).catch(() => {});
+      const voices = rt.managed ? await studio!.voices.list() : [];
+      const selected = voices.find(v => v.id === song?.voiceId && v.model === rt.model)
+        ?? (!song?.voiceId ? voices.find(v => v.model === rt.model) : undefined);
+      const missing = rt.managed && !selected && !await stat(rt.model).then(st => st.isFile(), () => false);
+      if (!missing) void worker.call(rt, { cmd: 'warm', dir: edit, cfg: rt.cfg, key: state.key, voiceFocus: state.voiceFocus }).catch(() => {});
       return json({
+        voices: voices.map(({ id, name, index }) => ({ id, name, index: !!index })),
+        supportsVersions: true, voiceId: selected?.id ?? '', voiceName: rt.voice, voiceMissing: missing,
+        focusRate: rt.focusRate ?? .75, defaultRate: settings.focusRate, defaultVoice: settings.voice,
         ok: true, id, title: song?.title ?? id, artist: song?.artist ?? '', durationSec: info.durationSec, frames: info.frames,
         raw: b64(raw), plan: plan ? b64(plan) : null, state, lyrics: song?.lyrics ?? [],
         layers: await stemsIn(edit),
@@ -285,25 +317,39 @@ export function apply(ctx: HostContext): void {
   });
 
   route('/api/dsh-singinglab/edit-phrase', ['POST'], async (request) => {
-    const body = await request.json().catch(() => ({})) as { id?: string; start?: number; end?: number; f0?: string; key?: number; voiceFocus?: boolean };
+    const body = await request.json().catch(() => ({})) as { id?: string; start?: number; end?: number; f0?: string; key?: number; voiceFocus?: boolean; voiceId?: string; focusRate?: number };
     const { edit, rt } = await editable(body.id ?? null);
     const f0 = f0In(body.f0);
     if (!f0 || !(Number(body.end) > Number(body.start))) return json({ ok: false, error: '要渲染哪一段？' }, 400);
-    const out = await worker.call(rt, { cmd: 'phrase', dir: edit, cfg: rt.cfg, voiceFocus: body.voiceFocus === true, start: Number(body.start), end: Math.min(Number(body.end), Number(body.start) + 60), f0, key: Number(body.key) || 0 });
+    const out = await worker.call(rt, { cmd: 'phrase', dir: edit, cfg: rt.cfg, override: await editVoice(body, rt.managed), voiceFocus: body.voiceFocus === true, start: Number(body.start), end: Math.min(Number(body.end), Number(body.start) + 60), f0, key: Number(body.key) || 0 });
     return json({ ok: true, start: out.start, end: out.end, renderSec: out.renderSec });
   });
 
   route('/api/dsh-singinglab/edit-save', ['POST'], async (request) => {
-    const body = await request.json().catch(() => ({})) as { id?: string; f0?: string; key?: number; ops?: EditOp[]; voiceFocus?: boolean };
-    const { dir, edit, rt } = await editable(body.id ?? null);
+    const body = await request.json().catch(() => ({})) as { id?: string; f0?: string; key?: number; ops?: EditOp[]; voiceFocus?: boolean; voiceId?: string; focusRate?: number; newVersion?: boolean };
+    const { dir, rt } = await editable(body.id ?? null);
     const f0 = f0In(body.f0);
     if (!f0) return json({ ok: false, error: '没有音高' }, 400);
     const key = Math.max(-24, Math.min(24, Math.round(Number(body.key) || 0)));
     const state = await readEditState(dir);
     const voiceFocus = typeof body.voiceFocus === 'boolean' ? body.voiceFocus : state.voiceFocus;
-    const out = await worker.call(rt, { cmd: 'save', dir: edit, cfg: rt.cfg, f0, key, voiceFocus });
-    await writeEditState(dir, { ...state, key, voiceFocus, ops: Array.isArray(body.ops) ? body.ops.slice(0, 2000) : state.ops });
-    return json({ ok: true, sec: out.sec, editedAt: out.editedAt });
+    const song = await library.detail(body.id!);
+    if (!song) throw new Error('歌曲位置已变化，请重新打开');
+    if (body.voiceId && !rt.managed) throw new Error('手动模式不能在修音页更换模型');
+    const override = await editVoice(body, rt.managed);
+    const render = async (dest: string) => {
+      const cfg = dest === dir ? rt.cfg : join(dest, 'recipe.json');
+      const out = await worker.call(rt, { cmd: 'save', dir: editDir(dest), cfg, override, f0, key, voiceFocus });
+      await writeEditState(dest, { ...state, key, voiceFocus, ops: Array.isArray(body.ops) ? body.ops.slice(0, 2000) : state.ops });
+      return { sec: out.sec, editedAt: out.editedAt };
+    };
+    if (body.newVersion && !override) throw new Error('请重新选择要新学的角色');
+    if (override && (body.newVersion || override.rvcModel !== rt.model || (song.voiceId && song.voiceId !== override.voiceId))) {
+      const saved = await saveAsVersion(library, song, dir, override,
+        id => learner!.jobs.some(j => j.id === id && (j.state === 'queued' || j.state === 'running')), render);
+      return json({ ok: true, songId: saved.id, ...saved.result });
+    }
+    return json({ ok: true, songId: song.id, ...await render(dir) });
   });
 
   route('/api/dsh-singinglab/cover', ['GET'], async (request) => {
@@ -311,7 +357,7 @@ export function apply(ctx: HostContext): void {
     if (!validId(id)) return json({ ok: false, error: 'bad id' }, 400);
     const song = await lyrics.detail(id);
     // 还在学的歌（歌库里还没有）也给封面：id 就是 <BV号>-p<分P>
-    const bvid = song?.bvid ?? /^(BV[0-9A-Za-z]{10})-p\d+$/.exec(id)?.[1] ?? null;
+    const bvid = song?.bvid ?? /^(BV[0-9A-Za-z]{10})-p\d+(?:-v[0-9a-f]{20})?$/.exec(id)?.[1] ?? null;
     const bytes = bvid ? await covers.get(bvid) : null;
     if (!bytes) return new Response(null, { status: 404, headers: { 'cache-control': 'no-store' } });
     return new Response(bytes as Uint8Array<ArrayBuffer>, { headers: { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=86400' } });
@@ -330,8 +376,7 @@ export function apply(ctx: HostContext): void {
   route('/api/dsh-singinglab/settings', ['GET', 'POST'], async (request) => {
     if (request.method === 'POST') {
       const body = await request.json().catch(() => ({})) as Partial<Settings>;
-      settings = normalize({ ...settings, ...body });
-      await save();
+      await save(body);
       library.setDirs(libraryDirs(settings));
     }
     return json({ ok: true, settings, dataDir, missing: await studio!.check() });
@@ -364,12 +409,15 @@ export function apply(ctx: HostContext): void {
   });
 
   route('/api/dsh-singinglab/learn', ['POST'], async (request) => {
-    const body = await request.json().catch(() => ({})) as { bvid?: string; page?: number; title?: string; artist?: string; autoplay?: boolean; relearn?: boolean };
+    const body = await request.json().catch(() => ({})) as { bvid?: string; page?: number; title?: string; artist?: string; autoplay?: boolean; relearn?: boolean; targetId?: string; voiceId?: string; sourceMode?: string };
     const ref = parseVideoRef(String(body.bvid ?? ''));
     if (!ref || !learner) return json({ ok: false, error: '没有 BV 号' }, 400);
-    const lack = await studio!.check();
-    if (lack) return json({ ok: false, error: lack, needs: await studio!.needs() }, 409);
-    const job = learner.learn({ bvid: ref.bvid, page: body.page ?? ref.page, title: String(body.title ?? ''), artist: body.artist, autoplay: body.autoplay !== false, relearn: body.relearn === true });
+    const mode = sourceMode(body.sourceMode);
+    const take = await studio!.take(mode, body.voiceId);
+    const lack = await studio!.check(take);
+    if (lack) return json({ ok: false, error: lack, needs: await studio!.needs(take) }, 409);
+    if (body.relearn && !body.targetId) return json({ ok: false, error: '请在新版歌库中确认要重学的具体版本' }, 409);
+    const job = learner.learn({ take, sourceMode: body.sourceMode ? mode : undefined, bvid: ref.bvid, page: body.page ?? ref.page, title: String(body.title ?? ''), artist: body.artist, autoplay: body.autoplay !== false, relearn: body.relearn === true, targetId: body.targetId });
     return json({ ok: true, job });
   });
 
@@ -380,7 +428,7 @@ export function apply(ctx: HostContext): void {
   });
 
   // ── 学歌准备 ──
-  route('/api/dsh-singinglab/studio', ['GET'], async () => json({ ok: true, ...(await studio!.status()) }));
+  route('/api/dsh-singinglab/studio', ['GET'], async () => json({ ok: true, supportsVersions: true, ...(await studio!.status()) }));
 
   route('/api/dsh-singinglab/prepare', ['POST'], async () => {
     void studio!.prepare();
@@ -390,8 +438,7 @@ export function apply(ctx: HostContext): void {
   route('/api/dsh-singinglab/recipe', ['POST'], async (request) => {
     const body = await request.json().catch(() => ({})) as RecipeChoice;
     if (typeof body.id !== 'string') return json({ ok: false, error: '要哪个配方？' }, 400);
-    settings = normalize({ ...settings, recipe: body });
-    await save();
+    await save({ recipe: body });
     return json({ ok: true, recipe: studio!.recipe(), needs: await studio!.needs() });
   });
 
@@ -416,7 +463,7 @@ export function apply(ctx: HostContext): void {
     const bytes = new Uint8Array(await request.arrayBuffer());
     if (bytes.length < 1000) return json({ ok: false, error: '文件是空的' }, 400);
     const id = await studio!.voices.put(q.get('id'), name, kind, bytes);
-    if (kind === 'model' && !settings.voice) { settings = normalize({ ...settings, voice: id }); await save(); }
+    if (kind === 'model' && !settings.voice) await save({ voice: id });
     return json({ ok: true, id });
   });
 
@@ -424,22 +471,20 @@ export function apply(ctx: HostContext): void {
     const body = await request.json().catch(() => ({})) as { path?: string; name?: string };
     if (!body.path) return json({ ok: false, error: '模型文件在哪？' }, 400);
     const id = await studio!.voices.importPath(body.path, body.name);
-    settings = normalize({ ...settings, voice: id });
-    await save();
+    await studio!.useVoice(id);
     return json({ ok: true, id });
   });
 
   route('/api/dsh-singinglab/voice-use', ['POST'], async (request) => {
     const body = await request.json().catch(() => ({})) as { id?: string };
-    settings = normalize({ ...settings, voice: body.id ?? null });
-    await save();
-    return json({ ok: true });
+    await studio!.useVoice(body.id ?? '');
+    return json({ ok: true, voice: settings.voice });
   });
 
   route('/api/dsh-singinglab/voice-remove', ['POST'], async (request) => {
     const body = await request.json().catch(() => ({})) as { id?: string };
     if (body.id) await studio!.voices.remove(body.id);
-    if (settings.voice === body.id) { settings = normalize({ ...settings, voice: null }); await save(); }
+    if (settings.voice === body.id) await save({ voice: null });
     return json({ ok: true });
   });
 

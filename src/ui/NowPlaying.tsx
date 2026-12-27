@@ -9,19 +9,13 @@ import { api } from './api';
 import { getEngine } from './engine';
 import { matchesSong } from '../search';
 import { Icon } from './icons';
+import { Progress } from './Progress';
 import { Backdrop } from './Backdrop';
 import { LyricsImport, openLyricsImport } from './LyricsImport';
 import { useCardPosition } from './useCardPosition';
 import type { SceneSpec } from './scene';
 
 const IDLE_MS = 4000;
-
-const fmt = (sec: number) => {
-  if (!Number.isFinite(sec) || sec < 0) sec = 0;
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60);
-  return `${m}:${String(s).padStart(2, '0')}`;
-};
 
 interface Props { active: boolean; spec: SceneSpec | null; onBack: () => void; theme: 'auto' | 'day' | 'night'; onTheme: () => void }
 
@@ -41,6 +35,11 @@ export function NowPlaying({ active, spec, onBack, theme, onTheme }: Props) {
   return (
     <div className={`sl-now ${idle ? 'is-idle' : ''} ${listOpen ? 'is-list' : ''}`}>
       <Backdrop key={id} song={song} spec={spec} active={active} settings={display} close={() => setDisplay(false)} />
+      {state.playing ? (
+        <button className="sl-quickpause" onClick={() => engine.toggle()} title="暂停" aria-label="暂停">
+          <Icon name="pause" size={18} />
+        </button>
+      ) : null}
       <button className="sl-back" onClick={onBack} title="回到歌库"><Icon name="down" /></button>
       {collapsed ? (
         <button className="sl-back sl-expand" onClick={() => setCollapsed(false)} title="展开播放器" aria-label="展开播放器">
@@ -53,6 +52,7 @@ export function NowPlaying({ active, spec, onBack, theme, onTheme }: Props) {
           <Icon name="grip" size={18} />
           <button onClick={openLyricsImport} disabled={!song} title="导入或编辑歌词"><Icon name="lyrics" size={16} />歌词</button>
           <button onClick={() => setDisplay(true)} disabled={!song} title="更换画面或播放 MV"><Icon name="scene" size={16} />画面</button>
+          <button onClick={() => song && engine.openEditor(song.id)} disabled={!song} title="选择角色，试听后再保存"><Icon name="tune" size={16} />换声</button>
           <button onClick={() => { setOver(false); setCollapsed(true); }} title="收起播放器"><Icon name="down" size={16} />收起</button>
         </div>
         <div className="sl-card-head" {...grip}>
@@ -60,7 +60,7 @@ export function NowPlaying({ active, spec, onBack, theme, onTheme }: Props) {
           <div className="sl-card-meta">
             <div className="sl-title" title={song?.title}>{song?.title ?? (state.loading ? '……' : '还没放歌')}</div>
             <div className="sl-artist">
-              {song?.artist || '未知歌手'}
+              {song?.voice || song?.artist || '未知歌手'}
               {song?.who ? <span className="sl-who"> · {song.who}</span> : null}
             </div>
             <Spectrum />
@@ -160,60 +160,6 @@ function Spectrum() {
   return <canvas className="sl-spectrum" ref={ref} />;
 }
 
-function Progress() {
-  const engine = getEngine();
-  const duration = useSyncExternalStore(engine.subscribe, () => engine.state.duration);
-  const now = useRef<HTMLSpanElement>(null);
-  const slider = useRef<HTMLInputElement>(null);
-  const pointer = useRef<number | null>(null);
-
-  useEffect(() => {
-    const input = slider.current!;
-    let raf = 0;
-    const frame = () => {
-      const d = engine.state.duration || 0;
-      const t = pointer.current === null ? engine.time : input.valueAsNumber;
-      if (pointer.current === null) input.value = String(t);
-      input.style.setProperty('--progress', (d ? Math.min(100, t / d * 100) : 0) + '%');
-      const label = fmt(t);
-      if (now.current && now.current.textContent !== label) {
-        now.current.textContent = label;
-        input.setAttribute('aria-valuetext', label);
-      }
-      raf = requestAnimationFrame(frame);
-    };
-    frame();
-    return () => cancelAnimationFrame(raf);
-  }, [engine]);
-
-  const finish = (e: React.PointerEvent<HTMLInputElement>) => {
-    if (pointer.current !== e.pointerId) return;
-    pointer.current = null;
-    engine.seek(e.currentTarget.valueAsNumber);
-  };
-  return (
-    <div className="sl-progress">
-      <input className="sl-bar" type="range" min={0} max={duration || 0} step="any" ref={slider}
-        defaultValue={0} disabled={!duration} aria-label="歌曲进度"
-        onPointerDown={e => {
-          if (e.button !== 0 || !e.isPrimary) return;
-          pointer.current = e.pointerId;
-          e.currentTarget.setPointerCapture(e.pointerId);
-        }}
-        onPointerUp={finish} onLostPointerCapture={finish}
-        onPointerCancel={() => { pointer.current = null; }}
-        onInput={e => { if (pointer.current === null) engine.seek(e.currentTarget.valueAsNumber); }}
-        onKeyDown={e => {
-          if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
-            e.preventDefault();
-            engine.seek(engine.time + (e.key === 'ArrowLeft' ? -5 : 5));
-          }
-        }} />
-      <div className="sl-times"><span ref={now}>0:00</span><span>{fmt(duration)}</span></div>
-    </div>
-  );
-}
-
 /** 歌单抽屉：不用回歌库也能换歌。默认列的是播放队列，搜索时搜整个歌库 */
 function Playlist({ open, side, onClose }: { open: boolean; side: 'left' | 'right'; onClose: () => void }) {
   const engine = getEngine();
@@ -258,7 +204,7 @@ function Playlist({ open, side, onClose }: { open: boolean; side: 'left' | 'righ
             <img className="sl-row-cover" src={api.coverUrl(song.id)} alt="" loading="lazy" onError={(e) => { (e.target as HTMLImageElement).style.visibility = 'hidden'; }} />
             <span className="sl-row-text">
               <span className="sl-row-title">{song.title}</span>
-              <span className="sl-row-sub">{song.artist || song.who}</span>
+              <span className="sl-row-sub">{[song.voice, song.who || song.artist].filter(Boolean).join(' · ')}</span>
             </span>
             {song.id === currentId ? <span className="sl-row-eq">{s.playing ? <span className="sl-eq"><i /><i /><i /></span> : <Icon name="pause" size={14} />}</span> : null}
           </button>

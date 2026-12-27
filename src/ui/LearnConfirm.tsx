@@ -1,0 +1,98 @@
+import React, { useEffect, useState, useSyncExternalStore } from 'react';
+import { sourceKey } from '../songGroups';
+import { api, type Hit } from './api';
+import { getEngine } from './engine';
+
+export function LearnConfirm({ hit, onClose }: { hit: Hit; onClose: () => void }) {
+  const engine = getEngine();
+  const state = useSyncExternalStore(engine.subscribe, engine.getState);
+  const key = hit.bvid + '-p' + hit.page;
+  const versions = state.songs.filter(x => sourceKey(x) === key);
+  const base = versions.find(x => x.id === key) ?? versions[0];
+  const [title, setTitle] = useState(base?.title || hit.guess);
+  const [artist, setArtist] = useState(base?.artist || '');
+  const [studio, setStudio] = useState<Awaited<ReturnType<typeof api.setup>>>();
+  const [voice, setVoice] = useState('');
+  const [sourceMode, setSource] = useState<'auto' | 'mix' | 'acapella'>('auto');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [confirmed, setConfirmed] = useState('');
+  const managed = studio?.mode === 'recipe';
+  const matches = versions.filter(x => managed ? voice && x.voiceId === voice : !x.voiceId && x.id === key);
+  const existing = matches[0];
+  const pending = state.jobs.some(j => j.bvid === hit.bvid && j.page === hit.page &&
+    (j.state === 'running' || j.state === 'queued') && (j.take?.voice ?? '') === voice);
+  const canReplace = matches.length === 1 && !existing.id.startsWith('copy-') && !!studio?.supportsVersions;
+  const ready = studio?.supportsVersions && (!managed || !!voice) && (!existing || (canReplace && confirmed === existing.id));
+  useEffect(() => {
+    let live = true;
+    api.setup().then(s => {
+      if (!live) return;
+      setStudio(s);
+      if (s.mode !== 'recipe') return;
+      const learned = new Set(engine.state.songs.filter(x => sourceKey(x) === key).map(x => x.voiceId));
+      for (const job of engine.state.jobs) {
+        if (job.bvid === hit.bvid && job.page === hit.page && (job.state === 'queued' || job.state === 'running')) learned.add(job.take?.voice);
+      }
+      const favorite = s.voices.find(v => v.id === s.voice);
+      const next = favorite && !learned.has(favorite.id) ? favorite : s.voices.find(v => !learned.has(v.id));
+      setVoice((next ?? favorite ?? s.voices[0])?.id ?? '');
+    }).catch(() => live && setError('读不到角色设置，请关闭后重试。'));
+    return () => { live = false; };
+  }, [engine, hit, key]);
+
+  const start = async () => {
+    if (!ready || busy || pending || !title.trim()) return;
+    setBusy(true);
+    const ok = await engine.learn({
+      bvid: hit.bvid, page: hit.page, title: title.trim(), artist: artist.trim(), voiceId: voice || undefined, sourceMode,
+      ...(existing ? { relearn: true, targetId: existing.id } : {}),
+    });
+    setBusy(false);
+    if (ok) onClose();
+    else setError(engine.state.toast?.text ?? '暂时无法开始学歌');
+  };
+  return (
+    <div className="sl-modal" onClick={busy ? undefined : onClose}>
+      <div className="sl-modal-card sl-learn-confirm" role="dialog" aria-label="翻唱设置" onClick={e => e.stopPropagation()}>
+        <div className="sl-take-head">
+          <img src={base ? api.coverUrl(base.id) : api.imgUrl(hit.cover)} alt="" />
+          <div><div className="sl-modal-title">{base ? '新学角色' : '谁来唱这首？'}</div>
+          <div className="sl-modal-sub" title={hit.title}>{hit.up} · P{hit.page} · {hit.title}</div></div>
+        </div>
+        <label className="sl-field"><span>歌名</span><input value={title} onChange={e => setTitle(e.target.value)} placeholder="对歌词要用，写准一点" /></label>
+        <label className="sl-field"><span>歌手</span><input value={artist} onChange={e => setArtist(e.target.value)} placeholder="可以不填" /></label>
+        {managed && <label className="sl-field"><span>角色</span>
+          <select aria-label="演唱角色" value={voice} onChange={e => { setVoice(e.target.value); setConfirmed(''); setError(''); }}>
+            {!voice && <option value="">请先添加角色</option>}
+            {studio.voices.map(v => <option key={v.id} value={v.id}>{v.name}
+              {studio.voices.some(x => x.name === v.name && x.id !== v.id) ? ' · ' + v.id : ''}
+              {v.id === studio.voice ? '（默认）' : ''}{versions.some(x => x.voiceId === v.id) ? ' · 已学' : ''}</option>)}
+          </select>
+        </label>}
+        <div className="sl-seg sl-source-options">{([['auto', '自动判断'], ['mix', '有伴奏'], ['acapella', '纯清唱']] as const).map(([value, text]) =>
+          <button key={value} aria-pressed={sourceMode === value} className={sourceMode === value ? 'is-on' : ''} onClick={() => setSource(value)}>{text}</button>)}</div>
+        <div className="sl-studio-sub">{sourceMode === 'acapella' ? '直接给人声换音色，跳过分离。仅适合没有伴奏的录音。'
+          : (sourceMode === 'auto' ? '检测到清唱会跳过和声分离。' : '提取主唱，保留伴奏。') +
+            (managed ? (!studio.recipe.use.karaoke ? '当前配方不拆和声。' : studio.preciseSeparation ? '精细分离已开启。' : '精细分离已关闭。') : '')}</div>
+        {studio && base && <div className={existing ? 'sl-save-error' : 'sl-version-note'} role="status">
+          {pending ? '这个角色正在学，换个角色可以继续排队。' : existing ? <>
+            {managed ? '这个角色已经学过，换个角色可以新学。' : '手动配置下已有这首歌，换角色请使用配方模式。'}
+            {canReplace ? <label><input type="checkbox" checked={confirmed === existing.id}
+              onChange={e => setConfirmed(e.target.checked ? existing.id : '')} />我确认重学本版，替换它的成品和修音记录</label>
+              : <div>无法唯一确认可替换的版本，已保护原版。</div>}
+          </> : <>会新增一个独立版本，保留已有的 {versions.length} 版和各自的修音记录。</>}
+        </div>}
+        {studio && !studio.supportsVersions && <div className="sl-save-error">学歌服务尚未更新，请先重启 DSH NEXT。原版已保留。</div>}
+        {error && <div role="alert" className="sl-save-error">{error}</div>}
+        <div className="sl-modal-actions">
+          <button className="sl-btn" disabled={busy} onClick={onClose}>取消</button>
+          {managed && !voice ? <button className="sl-btn sl-btn-primary" onClick={() => { onClose(); engine.openStudio(); }}>添加角色</button> :
+            <button className="sl-btn sl-btn-primary" disabled={!title.trim() || !ready || pending || busy} onClick={() => void start()}>
+              {busy ? '正在提交…' : pending ? '正在学' : existing ? '重学此版本' : base ? '开始新学' : '开始翻唱'}
+            </button>}
+        </div>
+      </div>
+    </div>
+  );
+}
