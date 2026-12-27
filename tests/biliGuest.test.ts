@@ -1,12 +1,12 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { desktopBrowser, openBiliGuest } from '../src/ui/biliGuest';
+import { desktopBrowser, openBiliGuest, openMVGuest } from '../src/ui/biliGuest';
 import { interactionUrl } from '../src/ui/media';
 
 const url = interactionUrl('BV1sK411o7CF?p=2', 13.8);
 const reservation = { lease: 'one', partition: 'temporary' };
 const setup = () => {
   const guest = Object.assign(new EventTarget(), {
-    loadURL: vi.fn(async (_: string) => {}), setAttribute: vi.fn(), remove: vi.fn(),
+    loadURL: vi.fn(async (_: string) => {}), setAttribute: vi.fn(), remove: vi.fn(), setAudioMuted: vi.fn(),
   });
   vi.stubGlobal('document', { createElement: () => guest });
   const host = { append: vi.fn() } as unknown as HTMLElement;
@@ -41,11 +41,33 @@ it('only loads the requested part once after host approval and disposes on close
   await Promise.resolve();
   guest.dispatchEvent(new Event('dom-ready'));
   expect(guest.loadURL.mock.calls).toEqual([[url]]);
+  expect(bridge.acquire.mock.calls).toEqual([['dsh-singinglab:bili']]);
+  expect(guest.setAudioMuted).toHaveBeenCalledWith(true);
   expect(status).toHaveBeenCalledWith('ready');
   close();
   close();
   expect(guest.remove).toHaveBeenCalledTimes(1);
   expect(bridge.release.mock.calls).toEqual([['one']]);
+});
+
+it('does not grant video control to the signed-in interaction page', async () => {
+  const { host, guest, bridge, status } = setup();
+  const ready = vi.fn();
+  openMVGuest(bridge, host, url, status, ready);
+  expect(status).toHaveBeenCalledTimes(1);
+  expect(bridge.acquire).not.toHaveBeenCalled();
+  const player = 'https://player.bilibili.com/player.html?bvid=BV1sK411o7CF';
+  const close = openMVGuest(bridge, host, player, status, ready);
+  await Promise.resolve();
+  guest.dispatchEvent(new Event('dom-ready'));
+  await Promise.resolve();
+  guest.dispatchEvent(new Event('dom-ready'));
+  expect(guest.loadURL.mock.calls).toEqual([[player]]);
+  expect(bridge.acquire.mock.calls).toEqual([['dsh-singinglab:mv']]);
+  expect(guest.setAudioMuted).toHaveBeenCalledWith(true);
+  expect(ready).toHaveBeenCalledWith(guest);
+  close();
+  expect(bridge.release).toHaveBeenCalledTimes(1);
 });
 
 it('releases a late reservation without mounting a hidden page', async () => {

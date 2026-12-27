@@ -81,7 +81,7 @@ it('does not reuse a pending seek when changing songs', async () => {
   URL.revokeObjectURL(audio.src);
 });
 
-it('opening an interaction while the track is still loading cancels autoplay', async () => {
+it('an explicit pause while the track is still loading cancels autoplay', async () => {
   const { e, audio } = await setup();
   const loaded = e.playSong('A', ['A']);
   expect(e.state.loading).toBe(true);

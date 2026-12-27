@@ -3,7 +3,10 @@
  * 深色字用藏青（--ink），强调色是天蓝（--sky）。
  */
 
+import { biliStyle } from './biliStyle';
+
 export const CSS = `
+${biliStyle}
 .sl-root {
   --ink: #1e3466;
   --ink-2: rgba(30, 52, 102, .62);

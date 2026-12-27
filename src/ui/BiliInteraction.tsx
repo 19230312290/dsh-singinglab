@@ -1,8 +1,20 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { getEngine } from './engine';
 import { desktopBrowser, openBiliGuest, type GuestState } from './biliGuest';
 import { Icon } from './icons';
 
-export function BiliInteraction({ url, close }: { url: string; close: () => void }) {
+const guides = {
+  '去点赞': '点原视频下方的赞，确认后才会点赞。',
+  '评论': '在视频下方的评论区查看或发表评论。',
+  '发弹幕': '在原视频下方输入弹幕，确认时间后点发送。',
+  '更多': '在原视频页关注 UP 主、收藏或投币。',
+  'B 站互动': '在原视频页登录后即可互动。',
+};
+export type InteractionAction = keyof typeof guides;
+
+export function BiliInteraction({ url, action, close }: { url: string; action: InteractionAction; close: () => void }) {
+  const engine = getEngine();
+  const playing = useSyncExternalStore(engine.subscribe, () => engine.state.playing);
   const ref = useRef<HTMLDialogElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const [bridge] = useState(desktopBrowser);
@@ -21,9 +33,9 @@ export function BiliInteraction({ url, close }: { url: string; close: () => void
   return <dialog className="sl-bili-dialog" aria-label="B 站互动" ref={ref}
     onKeyDown={e => e.stopPropagation()} onCancel={e => { e.preventDefault(); close(); }}>
     <header>
-      <strong>B 站互动</strong>
-      <span>{bridge ? '请在下方登录 B 站后点赞、发弹幕。这里和系统浏览器分开登录。'
-        : '请在下方登录 B 站。若页面受限，可自行在浏览器打开。'}</span>
+      <strong>{action}</strong>
+      <span>{guides[action]}{bridge ? '原视频已静音。' : '若页面受限，可在浏览器打开。'}</span>
+      <button onClick={() => engine.toggle()}><Icon name={playing ? 'pause' : 'play'} size={16} />{playing ? '暂停翻唱' : '播放翻唱'}</button>
       {!bridge && <a href={url} target="_blank" rel="noopener noreferrer">在浏览器打开 ↗</a>}
       <button onClick={close}><Icon name="close" size={16} />返回翻唱</button>
     </header>

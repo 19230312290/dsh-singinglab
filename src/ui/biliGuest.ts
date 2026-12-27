@@ -1,5 +1,5 @@
 // 与 DSH NEXT 的 Sidebar Browser 使用相同的隔离页面接口。旧宿主没有该能力。
-interface BrowserBridge {
+export interface BrowserBridge {
   acquire(workspace: string): Promise<{ lease: string; partition: string }>;
   release(lease: string): Promise<void>;
 }
@@ -12,12 +12,33 @@ export function desktopBrowser(): BrowserBridge | undefined {
   if (typeof browser?.acquire === 'function' && typeof browser.release === 'function') return browser;
 }
 
-type Guest = HTMLElement & { loadURL(url: string): Promise<void> };
+type Guest = HTMLElement & {
+  loadURL(url: string): Promise<void>;
+  setAudioMuted(muted: boolean): void;
+};
+export type MVGuest = Guest & {
+  getURL(): string;
+  executeJavaScript(script: string): Promise<unknown>;
+  insertCSS(css: string): Promise<string>;
+};
 export type GuestState = 'loading' | 'ready' | 'failed';
 
-/** 单独的会话分区。由宿主管理登录，插件不接触 Cookie，不为网页开放弹窗或脚本接口。 */
+/** 互动页只使用宿主提供的静音和导航能力，账号操作由用户在原站进行。 */
 export function openBiliGuest(
   bridge: BrowserBridge, host: HTMLElement, url: string, status: (s: GuestState) => void,
+) {
+  return mountGuest(bridge, host, url, status);
+}
+
+export function openMVGuest(
+  bridge: BrowserBridge, host: HTMLElement, url: string, failed: () => void, onReady: (view: MVGuest) => void,
+) {
+  return mountGuest(bridge, host, url, state => { if (state === 'failed') failed(); }, onReady);
+}
+
+function mountGuest(
+  bridge: BrowserBridge, host: HTMLElement, url: string, status: (s: GuestState) => void,
+  onPlayer?: (view: MVGuest) => void,
 ) {
   const lifetime = new AbortController();
   const { signal } = lifetime;
@@ -39,27 +60,37 @@ export function openBiliGuest(
   const timer = setTimeout(fail, 25000);
   const start = async () => {
     const target = new URL(url);
-    if (target.origin !== 'https://www.bilibili.com' || target.username || target.password ||
+    if (target.username || target.password) return fail();
+    if (onPlayer) {
+      if (target.origin !== 'https://player.bilibili.com' || target.pathname !== '/player.html' ||
+          !/^BV[0-9a-zA-Z]{10}$/.test(target.searchParams.get('bvid') ?? '')) return fail();
+    } else if (target.origin !== 'https://www.bilibili.com' ||
         !/^\/video\/BV[0-9a-zA-Z]{10}\/$/.test(target.pathname)) return fail();
-    const reservation = await bridge.acquire('dsh-singinglab:bili');
+    const reservation = await bridge.acquire(onPlayer ? 'dsh-singinglab:mv' : 'dsh-singinglab:bili');
     if (signal.aborted) return release(reservation.lease);
     lease = reservation.lease;
     const view = guest = document.createElement('webview') as Guest;
-    view.setAttribute('aria-label', 'B 站原视频互动页');
+    view.setAttribute('aria-label', onPlayer ? 'B 站静音 MV' : 'B 站原视频互动页');
+    if (onPlayer) view.tabIndex = -1;
     view.setAttribute('name', lease);
     view.setAttribute('partition', reservation.partition);
     view.setAttribute('src', 'about:blank#' + lease);
     // 等宿主批准并挂载空白页后再导航，不能直接用外站地址初始化 webview。
+    let initialized = false;
     const ready = () => {
-      if (signal.aborted) return;
+      if (signal.aborted || initialized) return;
+      initialized = true;
       clearTimeout(timer);
+      if (onPlayer) onPlayer(view as MVGuest);
       status('ready');
     };
     view.addEventListener('dom-ready', () => {
       // 不等视频、图片等所有子资源加载完，避免已能互动时还触发超时。
       view.addEventListener('dom-ready', ready, { once: true, signal });
       void Promise.resolve().then(() => {
-        if (!signal.aborted) return view.loadURL(url);
+        if (signal.aborted) return;
+        view.setAudioMuted(true);
+        return view.loadURL(url);
       }).then(ready).catch(err => { if (err?.code !== 'ERR_ABORTED') fail(); });
     }, { once: true, signal });
     view.addEventListener('did-fail-load', event => {
