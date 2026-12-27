@@ -26,9 +26,10 @@ export function biliName(value: string) {
   return source ? source.id + '?p=' + source.page : '';
 }
 
-export function songVideo(song: { source: string; id: string; bvid: string | null }) {
+export function songVideo(song: { source: string; id: string; bvid: string | null; page?: number }) {
+  if (song.bvid && song.page) return biliName(song.bvid + '?p=' + song.page);
   if (/\bBV[0-9a-zA-Z]{10}\b/i.test(song.source)) return biliName(song.source);
-  const part = /^(BV[0-9a-zA-Z]{10})-p(\d+)$/i.exec(song.id);
+  const part = /^(BV[0-9a-zA-Z]{10})-p(\d+)(?:-v[0-9a-f]{20})?$/i.exec(song.id);
   if (part) return biliName(part[1] + '?p=' + part[2]);
   return biliName(song.bvid ?? '');
 }

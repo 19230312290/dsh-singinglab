@@ -49,7 +49,7 @@ interface Props {
   apply: (op: EditOp) => void; undo: () => void; redo: () => void;
   canUndo: boolean; canRedo: boolean; busy: string | null;
   playing: boolean; listen: (mode: 'mix' | 'her') => void; mode: string; time: () => number;
-  unavailable: boolean; message: string | null; dirty: boolean;
+  unavailable: boolean; message: string | null; saveHint?: string;
 }
 
 export function EasyEditor(p: Props) {
@@ -118,7 +118,7 @@ export function EasyEditor(p: Props) {
         <button disabled={!!busy} aria-label="高一点" onClick={() => shift(1)}><b>高一点</b><small>升一个半音</small></button>
       </div>
       <div className="sl-easy-tip">{changedCount > 0 && <strong>已调 {changedCount} 句 · </strong>}
-        {p.dirty ? '保存会替换整首翻唱。角色和音色对整首生效。' : '「听原版」播放歌库里已保存的翻唱。'}</div>
+        {p.saveHint ?? '「听原版」播放歌库里已保存的翻唱。'}</div>
     </section>
   </div>;
 }

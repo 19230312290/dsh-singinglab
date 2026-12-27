@@ -204,7 +204,7 @@ function Playlist({ open, side, onClose }: { open: boolean; side: 'left' | 'righ
             <img className="sl-row-cover" src={api.coverUrl(song.id)} alt="" loading="lazy" onError={(e) => { (e.target as HTMLImageElement).style.visibility = 'hidden'; }} />
             <span className="sl-row-text">
               <span className="sl-row-title">{song.title}</span>
-              <span className="sl-row-sub">{song.artist || song.who}</span>
+              <span className="sl-row-sub">{[song.voice, song.who || song.artist].filter(Boolean).join(' · ')}</span>
             </span>
             {song.id === currentId ? <span className="sl-row-eq">{s.playing ? <span className="sl-eq"><i /><i /><i /></span> : <Icon name="pause" size={14} />}</span> : null}
           </button>

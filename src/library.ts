@@ -27,12 +27,15 @@ export interface SongSummary {
   who: string;
   durationSec: number;
   bvid: string | null;
+  page?: number;
   hasLyrics: boolean;
   keyShift: number;
   learnedAt: number;
   alias?: string;
   sourceTitle?: string;
   voice?: string;
+  voiceId?: string;
+  localOrigin?: string;
   vocalRoute?: 'lead' | 'vocals' | 'acapella';
   preciseSeparation?: boolean;
 }
@@ -52,8 +55,15 @@ export const validId = (id: string | null): id is string => !!id && ID.test(id) 
 
 const bvidOf = (id: string, source: string): string | null => (id.match(/^(BV[0-9A-Za-z]{10})/) ?? source.match(/(BV[0-9A-Za-z]{10})/))?.[1] ?? null;
 
+/** 早期歌包可能把分 P 只留在文件夹名里。不能从别的 BV 或随意的标题取数字。 */
+export function songPage(id: string, bvid: string, page?: number): number {
+  const legacy = /^(BV[0-9A-Za-z]{10})-p([1-9]\d*)(?:-v[0-9a-f]{20})?$/.exec(id);
+  return page ?? (legacy?.[1] === bvid && Number.isSafeInteger(Number(legacy[2])) ? Number(legacy[2]) : 1);
+}
+
 function summarize(id: string, d: any, learnedAt: number): SongDetail {
   const source = typeof d.source === 'string' ? d.source : '';
+  const bvid = bvidOf(id, source);
   const lyrics: LyricLine[] = Array.isArray(d.lyrics) ? d.lyrics.filter((l: any) => typeof l?.start === 'number' && typeof l?.text === 'string') : [];
   return {
     id,
@@ -61,11 +71,14 @@ function summarize(id: string, d: any, learnedAt: number): SongDetail {
     artist: String(d.artist ?? ''),
     sourceTitle: String(d.sourceTitle ?? ''),
     voice: typeof d.voice === 'string' ? d.voice : undefined,
+    voiceId: d.voiceId,
+    localOrigin: !bvid && typeof d.localOrigin === 'string' && validId(d.localOrigin) ? d.localOrigin : undefined,
     vocalRoute: d.vocalRoute,
     preciseSeparation: d.preciseSeparation,
     who: String(d.who ?? ''),
     durationSec: Number(d.durationSec) || 0,
-    bvid: bvidOf(id, source),
+    bvid,
+    page: bvid ? songPage(id, bvid, parseVideoRef(source)?.page) : undefined,
     hasLyrics: lyrics.length > 0,
     keyShift: Number(d.keyShift) || 0,
     learnedAt,
@@ -79,12 +92,48 @@ function summarize(id: string, d: any, learnedAt: number): SongDetail {
 }
 
 const brief = (s: SongDetail): SongSummary => ({
-  voice: s.voice, vocalRoute: s.vocalRoute, preciseSeparation: s.preciseSeparation,
+  voice: s.voice, voiceId: s.voiceId, page: s.page, localOrigin: s.localOrigin, vocalRoute: s.vocalRoute, preciseSeparation: s.preciseSeparation,
   id: s.id, title: s.title, artist: s.artist, who: s.who, durationSec: s.durationSec,
   alias: s.alias, sourceTitle: s.sourceTitle, bvid: s.bvid, hasLyrics: s.hasLyrics, keyShift: s.keyShift, learnedAt: s.learnedAt,
 });
 
 const hash = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 20);
+
+/** 角色 ID 可能带中文、空格或与其他角色重名。目录和队列使用相同的稳定 ID。 */
+export function versionId(bvid: string, page: number, voiceId?: string): string {
+  return `${bvid}-p${page}${voiceId ? '-v' + hash(voiceId) : ''}`;
+}
+
+/** 旧歌和用户复制的歌保持原有编号。只接受与来源、角色同时吻合的新编号。 */
+export function storedSongId(bvid: string, page: number, data: Record<string, unknown>): string {
+  if (typeof data.voiceId === 'string' && data.versionId === versionId(bvid, page, data.voiceId)) return data.versionId;
+  return versionId(bvid, page);
+}
+
+export const localVersionId = (origin: string, voice: string) => 'local-v' + hash(JSON.stringify([origin, voice]));
+
+// 早期 recipe.json 只记录了模型路径。仅识别插件固定的 voices/<id>/model.pth 布局，
+// 不用显示名、歌手名或通用的 model 文件名来猜角色，更不访问配置中的任何路径。
+function recordedVoice(data: Record<string, unknown>): string | undefined {
+  const explicit = typeof data.voiceId === 'string' && data.voiceId.trim() ? data.voiceId : undefined;
+  const path = typeof data.rvcModel === 'string' ? /(?:^|[\\/])voices[\\/]([^\\/]+)[\\/]model\.pth$/i.exec(data.rvcModel)?.[1] : undefined;
+  if (explicit && path && explicit !== path) return;
+  return explicit || path;
+}
+
+async function voiceInfo(dir: string, data: Record<string, unknown>) {
+  const voiceId = recordedVoice(data);
+  if (voiceId) return { voiceId };
+  for (const name of ['recipe.json', 'sing.json']) {
+    try {
+      const file = join(dir, name);
+      if (!(await lstat(file)).isFile()) continue;
+      const cfg = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
+      return { voiceId: recordedVoice(cfg), voice: data.voice || cfg.voice };
+    } catch { /* 旧歌可能没有单独保存配方。 */ }
+  }
+  return { voiceId: undefined };
+}
 
 async function audioIn(dir: string): Promise<string | null> {
   const files = (await readdir(dir, { withFileTypes: true }).catch(() => []))
@@ -124,9 +173,11 @@ export class Library {
       const data = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
       const ref = parseVideoRef(String(data.source ?? ''));
       const name = basename(dir);
-      const id = ref ? `${ref.bvid}-p${ref.page ?? 1}`
+      const id = ref ? storedSongId(ref.bvid, songPage(name, ref.bvid, ref.page), data)
+        : typeof data.localOrigin === 'string' && validId(data.localOrigin) && typeof data.voiceId === 'string' &&
+            data.versionId === localVersionId(data.localOrigin, data.voiceId) ? String(data.versionId)
         : validId(name) ? name : 'local-' + hash(String(st.ino || dir));
-      const song = summarize(id, data, st.mtimeMs);
+      const song = summarize(id, { ...data, ...await voiceInfo(dir, data) }, st.mtimeMs);
       song.alias = [name, basename(audio).slice(0, -4)].filter((s) => s !== id && s.toLowerCase() !== 'mix').join(' ');
       return { dir, audio, stamp, song };
     } catch {

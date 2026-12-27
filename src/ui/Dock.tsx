@@ -115,7 +115,7 @@ export function Dock({ onOpen }: { onOpen: () => void }) {
   if (!song) return null;
   const sub = s.loading
     ? '正在载入…'
-    : [song.artist, song.who && song.who !== song.artist ? song.who : ''].filter(Boolean).join(' · ') || '未知歌手';
+    : [song.voice, song.who || song.artist].filter(Boolean).join(' · ') || '未知歌手';
   const cover = coverOk
     ? <img src={api.coverUrl(song.id)} alt="" draggable={false} onError={() => setCoverOk(false)} />
     : <Icon name="fish" size={18} />;

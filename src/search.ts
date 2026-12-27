@@ -12,7 +12,7 @@ export function fold(text: string): string {
 /** 从「【歌手】歌名(作曲者)-cover by 歌手」提取两个强约束，普通关键词仍交给 B 站。 */
 export function coverQuery(text: string) {
   const value = text.normalize('NFKC').trim();
-  const by = /(?:[-–—/ ]*cover\s+by\s*|[-–—/ ]*翻唱\s*[:：]\s*)([^|【】\n]{1,40})$/i.exec(value);
+  const by = /(?:[-–—/ ]*cover(?:ed|d)?\s+by\s*|[-–—/ ]*翻唱\s*[:：]\s*)([^|【】\n]{1,40})$/i.exec(value);
   const tag = /^(?:【([^】]+)】|\[([^\]]+)\])/.exec(value);
   const singer = (by?.[1] ?? tag?.[1] ?? tag?.[2] ?? '').trim();
   const title = value.slice(tag?.[0].length ?? 0, by?.index).replace(/\s*\([^()]*\)\s*$/, '').trim();
@@ -22,7 +22,7 @@ export function coverQuery(text: string) {
 
 export function matchesSong(s: SongSummary, query: string): boolean {
   if (!query.trim()) return false;
-  const fields = [s.title, s.artist, s.who, s.id, s.alias, s.sourceTitle].filter(Boolean).join(' ');
+  const fields = [s.title, s.artist, s.who, s.id, s.voice, s.voiceId, s.alias, s.sourceTitle].filter(Boolean).join(' ');
   const all = fold(fields);
   const cover = coverQuery(query);
   const terms = (cover ? [cover.singer, cover.title] : query.split(/\s+/)).map(fold).filter(Boolean);
