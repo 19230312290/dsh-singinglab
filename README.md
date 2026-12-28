@@ -22,9 +22,9 @@ SingingLab 是一款 **DeepSeek Harness 本地翻唱插件**。你可以从 B �
 | 想做什么 | 从这里开始 |
 | --- | --- |
 | 安装后直接点歌、切换角色版本、按句调音、配歌词和 MV | [下载 local.10 桌面安装包](https://github.com/19230312290/dsh-singinglab/releases/download/v0.0.3-local.10/dsh-singinglab-0.0.3-local.10.tgz) · [首次使用](./docs/guide.md) |
-| 把几句交给另一个角色，单独处理弱字、闷哑和齿音 | [查看 local.11 源码](https://github.com/19230312290/dsh-singinglab/tree/fix/singinglab-stability) · [构建与试用](./docs/vocal-editor.md) |
+| 把几句交给另一个角色，单独处理弱字、闷哑和齿音 | [查看 local.11 源码](https://github.com/19230312290/dsh-singinglab/tree/main) · [构建与试用](./docs/vocal-editor.md) |
 
-本仓库的 `main` 和桌面发布包为 `0.0.3-local.10`。下图展示的逐句换唱和人声检查器在 `0.0.3-local.11` 开发分支。两版共用插件标识和数据目录，切换前请备份歌库与设置。
+**源码和安装包有版本差异。** 主线源码已包含 local.11 的逐句换唱和人声检查器。当前公开桌面包仍为 local.10，需要新版功能请按上面的指南从源码构建。两版共用插件标识和数据目录，切换前请备份歌库与设置。
 
 ## 四句台词，两个人接唱
 
@@ -58,6 +58,10 @@ SingingLab 是一款 **DeepSeek Harness 本地翻唱插件**。你可以从 B �
 - **第一次用**　从「学歌设置 → 一键准备」开始，再导入有权使用的 RVC 声音模型。[安装、选模型与学第一首歌](./docs/guide.md#start)
 - **已经有歌库**　先分清新学、重学和保存的区别。[版本管理与备份](./docs/guide.md#versions)
 - **遇到问题**　[高音、分轨与播放排查](./docs/guide.md#trouble) · [查看本分支的更新记录](https://github.com/19230312290/dsh-singinglab/commits/main/)
+
+## 参与维护
+
+[从第一次改动开始](./docs/maintenance.md) · [版本记录](./CHANGELOG.md) · [自动检查](https://github.com/19230312290/dsh-singinglab/actions)
 
 ## 项目来源
 

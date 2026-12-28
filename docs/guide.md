@@ -86,10 +86,8 @@ dsh plugin --profile web add ./dsh-singinglab-0.0.3-local.10.tgz
 宿主路由见 [src/index.ts](../src/index.ts)，对话工具见 [src/agent.ts](../src/agent.ts)，界面见 [src/ui](../src/ui)，本地音频处理见 [assets/sing](../assets/sing)。首次使用时可通过 `singinglab_status` 检查环境，再用 `singinglab_prepare` 准备依赖，用 `singinglab_import_voice` 导入模型。
 
 ```bash
-npm install
-npm run check
-npm test
-npm run build
+npm ci
+npm run verify
 ```
 
 Python 测试使用已经准备好的学歌环境，请核对 [引擎依赖](../engine/requirements.txt) 和 PyTorch 环境。
