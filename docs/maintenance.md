@@ -1,0 +1,109 @@
+[首页](../README.md) · [版本记录](../CHANGELOG.md) · [逐句修音](./vocal-editor.md)
+
+# 维护 SingingLab
+
+先记住三个位置。**仓库存源码，Releases 放安装包，DSH 的数据目录保存你的作品。** Git 回退只能恢复已经提交的文件。重学歌曲、覆盖混音和旧插件写入新版工程，都需要单独的歌库备份。
+
+## 第一次接手，先看这三条
+
+在项目目录执行以下只读命令。
+
+```bash
+git status -sb
+git remote -v
+git log -3 --oneline --decorate
+```
+
+第一条显示你站在哪个分支，有没有没保存进 Git 的改动。第二条显示推送目的地。第三条显示最近三次提交。看不懂某个文件的来源时先用 `git diff -- 文件路径` 查看内容，暂存过的内容用 `git diff --cached` 看。
+
+| 名称 | 在本项目中代表什么 |
+| --- | --- |
+| `origin` | 自己的仓库 `19230312290/dsh-singinglab`。新克隆请从这里开始 |
+| `upstream` | 可选的原作者仓库 `luckui/dsh-singinglab`，仅用于比对更新 |
+| `main` | 经过 PR 合入的主线，可能领先于公开安装包 |
+| `dev` | 日常开发起点。完成一轮合入后，把它向前同步到新的 main |
+| `feat/…`、`fix/…`、`docs/…` | 一件事一个短分支，改完提交到自己的仓库 |
+| `fix/singinglab-stability`、`sync/main-local5` | 历史工作分支，保留供查阅。新需求从当前开发基线开始 |
+
+## 练习一次小改动
+
+第一次建议改一处说明或给现有行为补测试。下面用文档举例。在工作区干净时同步，任何一步出现冲突就停下来检查。
+
+```bash
+git fetch origin
+git switch dev
+git merge --ff-only origin/dev
+git rev-list --left-right --count origin/main...dev
+git switch -c docs/first-change
+```
+
+计数左边是只有 main 的提交数，右边是只有 dev 的提交数。日常从两边都是 0 开始最省事。若只有左边大于 0，先按下文同步 dev。有独立开发提交时先确认它们是否属于这次改动。
+
+编辑 `docs/guide.md` 并保存后，逐步执行以下命令。练习时可以停在检查差异这一步。
+
+```bash
+git diff -- docs/guide.md
+git add -- docs/guide.md
+git diff --cached --check
+git diff --cached
+git commit -m "docs: 说明第一次怎样导入角色"
+git push -u origin docs/first-change
+```
+
+在 GitHub 上选择 **base repository = 19230312290/dsh-singinglab**、**base = main**，再选自己的短分支。Fork 页面有时会默认选中原作者仓库，创建前核对一次。查看 Files changed 和 Checks，确认没有私人文件、未解决的讨论或测试失败，再选 **Squash and merge**。这会把本次改动压成 main 的一条提交，方便单独回退。
+
+### 合并后同步
+
+```bash
+git fetch origin
+git switch main
+git merge --ff-only origin/main
+git switch dev
+git merge --ff-only origin/dev
+git merge --ff-only main
+git push origin dev
+git rev-list --left-right --count origin/main...origin/dev
+```
+
+最后应显示 `0 0`。这套做法让 dev 始终可以快进，所以不要直接用长期 dev 分支发起压缩合并。如果快进失败，用 `git log --left-right --oneline main...dev` 查出哪边有独立提交。先保留工作，再决定如何移入短分支，避免强推覆盖历史。
+
+## 去哪里找代码
+
+| 现象 | 从这里看 | 对应测试 |
+| --- | --- | --- |
+| 台词错位、分唱表换人不对 | [台词与选区](../src/ui/proTools.ts)、[人声检查器](../src/ui/VoiceInspector.tsx) | [proTools](../tests/proTools.test.ts) |
+| 视窗拖不动或缩放跳动 | [全曲导航](../src/ui/PitchOverview.tsx)、[坐标计算](../src/ui/overviewMath.ts) | [pitchOverview](../tests/pitchOverview.test.ts) |
+| 音符吸附、移调或颤音异常 | [音高计算](../src/pitch.ts)、[编辑器](../src/ui/Editor.tsx) | [pitch](../tests/pitch.test.ts) |
+| 试听与保存的角色不同 | [宿主路由](../src/index.ts)、[选区合并](../src/vocalEdits.ts)、[渲染入口](../assets/sing/edit_worker.py) | [版本保存](../tests/editVersion.test.ts) |
+| 字音太弱、发闷或角色切换爆音 | [分句处理](../assets/sing/phrase_voice.py)、[音色设置](../assets/sing/voice_focus.py) | [人声处理](../tests/test_phrase_voice.py) |
+| 取歌、分轨、定调异常 | [学歌流程](../assets/sing/prepare.py)、[调度](../src/learner.ts) | [清唱](../tests/test_acapella.py)、[音频稳定性](../tests/test_audio_stability.py) |
+
+## 怎么知道没改坏
+
+使用 Node.js 26 和 Python 3.11。第一次克隆或依赖锁变化后运行 `npm ci`。它会重建本仓库的 `node_modules`，请在源码目录执行。日常使用以下命令。
+
+```bash
+npm run verify
+python -B -m unittest discover -s tests -v
+```
+
+- `npm run verify` 依次检查类型、运行 Vitest、构建并检查 npm 包清单。它不会发布，也不会安装到 DSH。
+- Python 命令在学歌虚拟环境中运行。也可以在单独的 Python 3.11 虚拟环境里执行 `python -m pip install -r tests/requirements-ci.txt`。FFmpeg 需在 PATH 中，核对日志里有没有跳过。合成测试无需用户声库、账号或 GPU。
+- 单独定位一处故障时可运行 `npm test -- tests/proTools.test.ts` 或 `python -B -m unittest discover -s tests -p test_phrase_voice.py -v`。
+- [GitHub Actions](../.github/workflows/verify.yml) 对主线和开发线的推送及目标为这两个分支的 PR 执行检查，仅使用只读仓库权限，不自动发布。
+
+### 音质回归
+
+代码测试不能判断一个声音听起来是否自然。把同一份授权干声复制到隔离的测试歌库，固定模型、调号、索引强度和试听响度，一次只动一个参数。
+
+1. 选一处弱字、一个长音和一次角色交接。记录秒数和修改前参数。
+2. 先听源人声，再独听角色，最后对比 A 歌库版和 B 修后。留意弱字与换气、长音漂移与自然颤音、交接处的爆音和漏字。
+3. 跨两个角色选一小段调增益，核对角色分配和两侧未选中的句子。保存副本、关闭后再打开，核对设置与声音。另开一个没有逐句编辑的旧工程，核对原有保存流程。
+4. 记录实际听到的问题。原始录音、模型、工程和含私人信息的截图留在本机。提交前检查暂存文件和 `npm pack --dry-run`，不能只依赖忽略规则。
+
+## 发布与回退
+
+1. 先核对 [Releases](https://github.com/19230312290/dsh-singinglab/releases)、`package.json` 和 `git status -sb`。新版本要同时更新包版本、依赖锁根版本、README 下载指引及 [CHANGELOG](../CHANGELOG.md)。可用 `npm version --no-git-tag-version` 加目标版本号同步两个版本字段。
+2. 在干净副本里运行完整检查及试听，合入后确认 main 的提交号。执行 `npm pack`，检查 tgz 内有网页、宿主、引擎、许可和说明，没有模型、私人歌库和凭据。用独立测试环境做一次安装、开歌、试听与保存。
+3. 将测试通过的 tgz 放到固定目录，计算 SHA-256，确认发布目标是个人仓库。正式发布时为已验证的 main 提交创建同版本标签和 GitHub Release。GitHub Packages 和 npm 是独立渠道，按需单独处理。
+4. 发现回归时，未提交的改动先看差异。仅取消暂存可用 `git restore --staged -- 文件路径`，文件内容仍在。已合入的改动可在新分支 `git revert 提交号`，测试后通过 PR 回退。已安装版本还要换回旧 tgz，必要时恢复同版本歌库备份，避免旧版覆盖新版数据。

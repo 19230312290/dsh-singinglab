@@ -13,7 +13,7 @@
  *         乐器音（长笛，马上就有）/ 她的声音（只渲染这一段，不到一秒）/ 原唱 / 歌库里的版本
  *
  * 白线是她要唱的音高线，音符块对齐半音格；橙色虚线是原来测到的音（和现在不一样的地方才画）；
- * 带子是她唱着不哑的音域（大肥鱼默认声音实测 A#3–E5，跟着移调走），出了带子的音符是红的。
+ * 带子是参考音域（大肥鱼默认声音实测 A#3–E5，跟着移调走），出了带子的音符是红的。
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -23,13 +23,19 @@ import { getEngine } from './engine';
 import { Icon } from './icons';
 import { strengths } from './Studio';
 import { EasyEditor } from './EasyEditor';
-import { phrasesOf, phraseAt } from './phrases';
+import { phrasesOf, phraseAt, type Phrase } from './phrases';
+import { resolveVocalEdits } from '../vocalEdits';
+import { PitchOverview } from './PitchOverview';
+import { VoiceInspector, readPrefs, storePrefs, type InspectorTab, type Macro, type Preferences } from './VoiceInspector';
+import { colorFor, cueLines, summarize, timeline, waveform } from './proTools';
+import { proStyle } from './proStyle';
+import { scaleDegrees, snapMidi } from '../pitch';
 import { easyStyle } from './easyStyle';
 import { FPS, HER_HIGH, HER_LOW, compose, hzOf, marksOf, midiOf, noteName, notesOf, type Note, type Range } from '../pitch';
 
 const MIDI_LO = 36, MIDI_HI = 96; // 频谱图的纵轴范围（C2–C7），每半音 3 格
 const KEYW = 46;               // 左边琴键宽
-const RULER = 34;              // 上面时间尺 + 歌词
+const RULER = 86;              // 上面时间尺 + 歌词
 
 const clock = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
 const keyText = (k: number) => (k === 0 ? '原调' : k > 0 ? `升 ${k}` : `降 ${-k}`);
@@ -51,7 +57,7 @@ function encode(a: Float32Array): string {
   return btoa(bin);
 }
 
-type Mode = 'synth' | 'her' | 'stem' | 'mix';
+type Mode = 'synth' | 'her' | 'solo' | 'dry' | 'stem' | 'mix';
 
 /** 分轨的名字和它是学歌的哪一步（按钮的说明） */
 const STEMS: Record<Stem, [string, string]> = {
@@ -199,6 +205,9 @@ const SHORTCUTS: Array<[string, string]> = [
   ['滚轮 / Shift+滚轮', '竖着滚 / 横着滚（触控板两指随便推）'],
   [`${MOD}+滚轮 / Alt+滚轮`, '横向缩放 / 纵向缩放（触控板捏合也行）'],
   ['中键拖', '平移'],
+  ['[ / ]', '上一句 / 下一句'],
+  ['底部导航', '拖中间平移，拖两端缩放，双击切换全曲和选段'],
+  ['点台词 / 双击台词', '选中整句 / 独听对应角色人声'],
   ['F', '缩放到选中的一段（没选中就整首）'],
   ['V / 1', '选择工具'],
   ['B / 2', '画笔：画音高线（Shift 直线，右键拖擦掉）'],
@@ -209,14 +218,14 @@ const SHORTCUTS: Array<[string, string]> = [
   [`${MOD}+A / Esc`, '全选 / 取消选择'],
   ['拖音符 / Alt+拖', '按半音改 / 不吸附'],
   ['↑ ↓ / Shift+↑ ↓', '选中的升降半音 / 八度'],
-  ['双击音符', '对准最近的半音'],
+  ['双击音符', '对准最近的半音或所选音阶'],
   ['Delete', '选中的恢复成自动修的'],
   [`${MOD}+Z / ${MOD}+Shift+Z`, '撤销 / 重做'],
 ];
 
 interface Props { id: string; onClose: () => void }
 
-export interface RollApi { fit(range: Range | null): void; zoom(k: number): void }
+export interface RollApi { fit(range: Range | null): void; zoom(k: number): void; reveal(range: Range): void }
 
 /** 只认同一音源与模型。相同歌名或角色显示名都不能确定一个版本。 */
 export function editorVersion(songs: SongSummary[], original: SongSummary | undefined, voiceId: string) {
@@ -262,7 +271,17 @@ export function Editor({ id, onClose }: Props) {
   const [data, setData] = useState<EditData | null>(null);
   const [error, setError] = useState<{ text: string; relearn: boolean } | null>(null);
   const [ops, setOps] = useState<EditOp[]>([]);
-  const [redo, setRedo] = useState<EditOp[]>([]);
+  const [redo, setRedo] = useState<EditOp[][]>([]);
+  const groups = useRef(new WeakMap<EditOp, number>());
+  const [panel, setPanel] = useState(true);
+  const [tab, setTab] = useState<InspectorTab>('人声');
+  const [prefs, setPrefs] = useState(readPrefs);
+  const [peaks, setPeaks] = useState<number[]>();
+  const [scope, setScope] = useState(0);
+  const [waveError, setWaveError] = useState(false);
+  const configure = (v: Preferences) => { setPrefs(v); storePrefs(v); };
+  const reveal = (t: InspectorTab) => { setPanel(true); setTab(t); };
+  const request = useRef(0);
   const [key, setKey] = useState(0);
   const [focus, setFocus] = useState(false);
   const [voice, setVoice] = useState('');
@@ -299,8 +318,8 @@ export function Editor({ id, onClose }: Props) {
   /** 上一次放的是哪一段（循环、改完重听都用它） */
   const lastPlay = useRef<{ from: number; to?: number } | null>(null);
   /** 她的声音：同一段、同一条音高线、同一个调就不再渲染（循环时只在改过之后重新唱） */
-  const phraseCache = useRef<{ f0: Float32Array; key: number; focus: boolean; voice: string; rate: number; a: number; b: number; buf: AudioBuffer; start: number } | null>(null);
-  const [tune, setTune] = useState<{ center: number; flatten: number } | null>(null);
+  const phraseCache = useRef<{ f0: Float32Array; key: number; focus: boolean; voice: string; rate: number; solo: boolean; edits: typeof ops; a: number; b: number; buf: AudioBuffer; start: number } | null>(null);
+  const [tune, setTune] = useState<Macro | null>(null);
   const [help, setHelp] = useState(false);
   const preview = useRef<Preview | null>(null);
   const head = useRef(0);
@@ -319,7 +338,7 @@ export function Editor({ id, onClose }: Props) {
       setSaved({ ops: JSON.stringify(d.state.ops), key: d.state.key, focus: d.state.voiceFocus, voice: d.voiceId, rate: d.focusRate });
     }).catch((err: Error & { relearn?: boolean }) => alive && setError({ text: err.message, relearn: !!err.relearn }));
     preview.current = new Preview();
-    return () => { alive = false; preview.current?.stop(); preview.current?.releaseTone(); void preview.current?.ctx.close(); };
+    return () => { alive = false; request.current++; preview.current?.stop(); preview.current?.releaseTone(); void preview.current?.ctx.close(); };
   }, [id]);
 
   const dirtyRef = useRef(false);
@@ -342,32 +361,59 @@ export function Editor({ id, onClose }: Props) {
 
   const raw = useMemo(() => (data ? decode(data.raw) : null), [data]);
   const plan = useMemo(() => (data?.plan ? decode(data.plan) : null), [data]);
-  const phrases = useMemo(() => data && raw ? phrasesOf(data.lyrics, plan ?? raw, data.durationSec) : [], [data, raw, plan]);
+  const lyrics = useMemo(() => cueLines(ops, data?.lyrics ?? []), [ops, data]);
+  const phrases = useMemo(() => data && raw ? (simple ? phrasesOf : timeline)(lyrics, plan ?? raw, data.durationSec) : [], [data, raw, plan, lyrics, simple]);
+  const resolved = useMemo(() => resolveVocalEdits(ops, data?.frames ?? 0), [ops, data?.frames]);
+  const names = useMemo(() => data ? phrases.map(q => summarize(q, resolved, data.voices, voice, data.voiceName || '原角色')) : [], [data, phrases, resolved, voice]);
+  const proIndex = phraseAt(phrases, sel?.a ?? scope);
+  const dryStem = (['dry', 'lead', 'vocals'] as Stem[]).find(k => data?.layers.includes(k));
+  const degrees = useMemo(() => scaleDegrees(prefs.root, prefs.grid, key), [prefs.grid, prefs.root, key]);
+  useEffect(() => {
+    if (simple || !prefs.wave || !data || !preview.current) return;
+    const stem = dryStem;
+    if (!stem) { setWaveError(true); return; }
+    let alive = true;
+    setWaveError(false);
+    preview.current.buffer(api.editAudioUrl(id, stem, 0)).then(buf => {
+      if (alive) setPeaks(waveform(buf, Math.min(90000, data.frames)));
+    }).catch(() => { if (alive) setWaveError(true); });
+    return () => { alive = false; };
+  }, [simple, prefs.wave, id, data?.frames, dryStem]);
   const index = phraseAt(phrases, position);
   const line = phrases[index];
   const baseline = useMemo(() => JSON.parse(saved.ops) as EditOp[], [saved.ops]);
   const before = useMemo(() => raw ? compose(raw, plan, baseline) : null, [raw, plan, baseline]);
   // 对准 / 拉直 面板开着时：先按滑杆的值画出来、听，点「应用」才记成一步
-  const pending: EditOp | null = tune && sel ? { ...sel, kind: 'tune', center: tune.center / 100, flatten: tune.flatten / 100 } : null;
-  const f0 = useMemo(() => (raw ? compose(raw, plan, pending ? [...ops, pending] : ops) : null), [raw, plan, ops, pending?.a, pending?.b, tune?.center, tune?.flatten]); // eslint-disable-line react-hooks/exhaustive-deps
+  const makeTune = (r: Range, m: Macro): EditOp => ({ a:r.a, b:r.b, kind:'tune', center:m.center/100, flatten:m.flatten/100, drift:m.drift/100, scale:degrees });
+  const f0 = useMemo(() => raw ? compose(raw, plan, tune && sel ? [...ops, makeTune(sel, tune)] : ops) : null,
+    [raw, plan, ops, tune, tune && sel?.a, tune && sel?.b, degrees]);
   const notes = useMemo(() => (f0 ? notesOf(f0, marksOf(ops)) : []), [f0, ops]);
   const selNotes = useMemo(() => (sel ? notes.filter((n) => n.a < sel.b && n.b > sel.a) : []), [notes, sel]);
   // 调试用：控制台里 __singinglabEditor.notes / .ops 能直接看
   (window as unknown as { __singinglabEditor: unknown }).__singinglabEditor = { notes, ops, sel, playing, loop };
 
-  const apply = useCallback((op: EditOp) => { setOps((o) => [...o, op]); setRedo([]); }, []);
+  const batch = useCallback((changes: EditOp[], message?: string) => {
+    if (!changes.length) return false;
+    if (ops.length + changes.length > 2000) { setNote('超过 2000 步，未应用本次修改。请先撤销部分操作。'); return false; }
+    groups.current.set(changes[changes.length-1], changes.length);
+    setOps(o => [...o, ...changes]); setRedo([]); setTune(null);
+    if (message) setNote(message);
+    return true;
+  }, [ops.length]);
+  const apply = useCallback((op: EditOp) => batch([op]), [batch]);
   const undo = useCallback(() => {
     if (!ops.length) return;
-    setRedo(r => [...r, ops[ops.length - 1]]);
-    setOps(ops.slice(0, -1));
+    const n = groups.current.get(ops[ops.length - 1]) ?? 1;
+    setRedo(r => [...r, ops.slice(-n)]); setOps(ops.slice(0, -n)); setTune(null);
   }, [ops]);
   const redoOne = useCallback(() => {
     if (!redo.length) return;
-    setOps(o => [...o, redo[redo.length - 1]]);
-    setRedo(redo.slice(0, -1));
+    setOps(o => [...o, ...redo[redo.length - 1]]);
+    setRedo(redo.slice(0, -1)); setTune(null);
   }, [redo]);
 
   const stop = useCallback(() => {
+    request.current++;
     if (preview.current?.playing) head.current = playFrom.current; // 停了回到开始的地方，方便一遍遍听同一段
     preview.current?.stop();
     setPlaying(false);
@@ -376,7 +422,10 @@ export function Editor({ id, onClose }: Props) {
   const play = useCallback(async (m: Mode, from: number, to?: number) => {
     const p = preview.current;
     if (!p || !data || !f0) return;
-    p.stop();
+    const token = ++request.current;
+    from = clamp(from, 0, Math.max(0, data.durationSec - .01));
+    if (to !== undefined) to = clamp(to, from + .01, data.durationSec);
+    p.stop(); setPlaying(false);
     void p.ctx.resume();
     setMode(m);
     playFrom.current = from;
@@ -387,43 +436,51 @@ export function Editor({ id, onClose }: Props) {
       if (m === 'synth') {
         setBusy('准备伴奏…');
         const acc = await p.buffer(api.editAudioUrl(id, 'accomp', key, focus)).catch(() => null);
+        if (request.current !== token) return;
         setBusy(null);
         p.playSynth(f0, key, from, end, acc);
-      } else if (m === 'her') {
+      } else if (m === 'her' || m === 'solo') {
+        const solo = m === 'solo';
         // 给了终点就渲染这一段（选中的、刚改的）；没给就从这里往后 8 秒
         const a = to !== undefined ? from : Math.max(0, from - 0.5);
         const b = to !== undefined ? to : Math.min(data.durationSec, from + 8);
         let hit = phraseCache.current;
-        if (!hit || hit.f0 !== f0 || hit.focus !== focus || hit.voice !== voice || hit.rate !== rate || hit.key !== key || hit.a !== a || hit.b !== b) {
+        if (!hit || hit.solo !== solo || hit.edits !== ops || hit.f0 !== f0 || hit.focus !== focus || hit.voice !== voice || hit.rate !== rate || hit.key !== key || hit.a !== a || hit.b !== b) {
           setBusy('正在生成这句试听，第一次可能稍等一会儿…');
-          const out = await api.editPhrase(id, a, b, encode(f0), key, focus, voice, rate);
+          const out = await api.editPhrase(id, a, b, encode(f0), key, focus, voice, rate, data.supportsVocalEdits ? ops.filter(op => op.kind === 'vocal') : undefined, solo);
+          if (request.current !== token) return;
           const buf = await p.buffer(`${api.editAudioUrl(id, 'phrase', key)}&t=${Date.now()}`);
+          if (request.current !== token) return;
           setBusy(null);
           setNote(simple ? '可点「听原版」对比歌库里同一段的声音。' : `这一段渲染用了 ${out.renderSec} 秒`);
-          hit = { f0, key, focus, voice, rate, a, b, buf, start: out.start };
+          hit = { f0, key, focus, voice, rate, solo, edits:ops, a, b, buf, start: out.start };
           phraseCache.current = hit;
         }
-        // 简单修音时裁掉后端额外渲染的上下文，让两个试听按钮听到相同的时间段。
-        playFrom.current = simple ? from : hit.start;
-        p.playBuffer(hit.buf, playFrom.current, hit.start, 'her', 1, simple ? to : undefined);
-      } else if (m === 'stem') {
-        const stem = layerRef.current;
+        // 上下文仅供模型推理，各种 A/B 模式播放相同的选段。
+        playFrom.current = from;
+        p.playBuffer(hit.buf, from, hit.start, m, 1, Math.min(b, hit.start + hit.buf.duration));
+      } else if (m === 'stem' || m === 'dry') {
+        const stem = m === 'dry' ? dryStem : layerRef.current;
+        if (!stem) throw new Error('缺少原人声分轨');
         setBusy(`取${STEMS[stem][0]}…`);
         const buf = await p.buffer(api.editAudioUrl(id, stem, 0));
+        if (request.current !== token) return;
         setBusy(null);
-        p.playBuffer(buf, from, 0, 'stem', 1, to);
+        p.playBuffer(buf, from, 0, m, 1, to);
       } else {
         setBusy('取歌库里的版本…');
         const buf = await p.buffer(`${api.audioUrl(id)}&v=${data.savedAt ?? 0}`);
+        if (request.current !== token) return;
         setBusy(null);
         p.playBuffer(buf, from, 0, 'mix', 1, to);
       }
       setPlaying(true);
     } catch (err) {
+      if (request.current !== token) return;
       setBusy(null);
       setNote((err as Error).message);
     }
-  }, [data, f0, id, key, focus, voice, rate, simple]);
+  }, [data, f0, id, key, focus, voice, rate, simple, ops, dryStem]);
 
   // 改完马上试听：等这次改动进了音高线再放（setTimeout 时已经是新的 play）
   const playRef = useRef(play);
@@ -457,9 +514,14 @@ export function Editor({ id, onClose }: Props) {
     stop(); setLoop(false); setHelp(false); setNote(null);
     if (next) {
       setPosition(sel?.a ?? Math.round(head.current * FPS));
-    } else if (line) {
-      setSel({ a: line.a, b: line.b });
-      head.current = line.a / FPS;
+    } else if (data && raw) {
+      // 简单模式会裁掉无基频的辅音和句尾。进入专业页时恢复整条台词的时间边界。
+      const full = timeline(lyrics, plan ?? raw, data.durationSec);
+      const cue = full[phraseAt(full, line?.a ?? position)];
+      setSel(cue ? { a: cue.a, b: cue.b } : null);
+      setScope(cue?.a ?? position);
+      head.current = (cue?.a ?? position) / FPS;
+      setMode(data.supportsVocalEdits && !unavailable ? 'solo' : 'synth');
     }
     setSimple(next);
   };
@@ -475,18 +537,62 @@ export function Editor({ id, onClose }: Props) {
   const history = useCallback((forward: boolean) => {
     if (busy || (forward ? !redo.length : !canUndo)) return;
     stop();
-    const change = forward ? redo[redo.length - 1] : ops[ops.length - 1];
+    const change = forward ? redo[redo.length - 1][0] : ops[ops.length - 1];
     setPosition(change.a);
     if (forward) redoOne(); else undo();
     setNote(forward ? '已重做这一步' : '已撤销这一步');
   }, [busy, redo, canUndo, stop, ops, redoOne, undo]);
 
+  const audition = (m: Mode, r = sel ?? phrases[proIndex]) => {
+    if (busy || !data || ((m === 'solo' || m === 'her') && unavailable)) return;
+    if (playing && m === mode && !tune) { stop(); return; }
+    const start = r ? r.a/FPS : head.current;
+    void playRef.current(m, start, Math.min(data.durationSec, r ? r.b/FPS : start + 8));
+  };
+  const pick = (i: number, listenNow = false) => {
+    const q = phrases[i];
+    if (!q || busy) return;
+    stop(); setTune(null); setNote(null);
+    const range = { a:q.a, b:q.b };
+    setSel(range); setScope(q.a); head.current = q.a / FPS;
+    roll.current?.reveal(range);
+    if (listenNow && !unavailable) void playRef.current(data?.supportsVocalEdits ? 'solo' : 'her', q.a/FPS, q.b/FPS);
+  };
+  const seek = (sec: number) => {
+    if (busy) return;
+    stop(); setSel(null); setTune(null); head.current = sec; setScope(Math.round(sec*FPS));
+  };
+  const applyMacro = () => {
+    if (!sel || !selNotes.length) return;
+    const values = tune ?? prefs.macro;
+    configure({ ...prefs, macro:values });
+    batch([makeTune(sel,values)], '音高校正已应用，可撤销。');
+  };
+  const changeVocal = (changes: EditOp[], msg?: string) => {
+    if (!changes.length || busy) return;
+    stop();
+    if (!batch(changes, msg ?? '已更新选段人声，空格试听。')) return;
+    if (changes.some(op => op.kind === 'vocal')) {
+      setMode('solo');
+      if (!sel && phrases[proIndex]) {
+        const { a, b } = phrases[proIndex];
+        setSel({ a, b }); head.current = a / FPS;
+        roll.current?.reveal({ a, b });
+      }
+    }
+    const cues = changes.find(op => op.kind === 'cues');
+    if (cues?.kind === 'cues' && cues.lines.length && msg?.startsWith('已导入')) {
+      const first = cues.lines[0];
+      const r = { a:Math.round(first.start*FPS), b:Math.round(first.end*FPS) };
+      setScope(r.a); setSel(r); head.current = first.start; roll.current?.reveal(r);
+    }
+  };
   // ── 快捷键 ──
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return;
-      if (!data) return;
+      if (!data || el?.closest('[data-pitch-overview],.sl-pro-dialog')) return;
       const mod = e.ctrlKey || e.metaKey;
       const k = e.key.toLowerCase();
       if (simple) {
@@ -497,6 +603,7 @@ export function Editor({ id, onClose }: Props) {
         e.preventDefault(); e.stopPropagation();
         return;
       }
+      if (busy) return;
       let used = true;
       if (e.code === 'Space') { if (!busy) toggle(); }
       else if (mod && k === 'z' && !e.shiftKey) undo();
@@ -509,6 +616,7 @@ export function Editor({ id, onClose }: Props) {
       else if (!mod && (k === 'b' || k === '2')) setTool('draw');
       else if (!mod && (k === 'k' || k === '3')) setTool('cut');
       else if (!mod && k === 'j') joinSel();
+      else if (!mod && (k === '[' || k === ']')) pick(proIndex + (k === '[' ? -1 : 1));
       else if (!mod && k === 'l') setLoop((l) => !l);
       else if (!mod && k === 'f') roll.current?.fit(sel);
       else if (e.key === '?' || (e.shiftKey && e.code === 'Slash')) setHelp((h) => !h);
@@ -517,16 +625,16 @@ export function Editor({ id, onClose }: Props) {
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [data, sel, busy, help, tune, toggle, undo, redoOne, shiftSel, resetSel, joinSel, simple, playing, history, stop, listen, unavailable]);
+  }, [data, sel, busy, help, tune, toggle, undo, redoOne, shiftSel, resetSel, joinSel, simple, playing, history, stop, listen, unavailable, proIndex, phrases]);
 
   const close = () => {
-    if (dirty && !window.confirm('改动还没保存，确定离开吗？')) return;
+    if ((dirty || tune) && !window.confirm('改动还没保存，确定离开吗？')) return;
     stop();
     onClose();
   };
 
   const save = async () => {
-    if (!f0 || !data || busy || unsupported || unavailable || !dirty) return;
+    if (!f0 || !data || busy || tune || unsupported || unavailable || !dirty) return;
     if (existing) {
       const hasEdits = !!tune || key !== saved.key || JSON.stringify(ops) !== saved.ops || rate !== data.defaultRate || !focus;
       if (hasEdits && !window.confirm('打开已有版本会放弃本页未保存的改动，继续吗？')) return;
@@ -581,7 +689,7 @@ export function Editor({ id, onClose }: Props) {
 
   return (
     <div className={simple ? 'sl-editor is-simple' : 'sl-editor'} role="dialog" aria-label="修音" onDragStart={(e) => e.preventDefault()}>
-      <style>{easyStyle}</style>
+      <style>{easyStyle}{proStyle}</style>
       <header className="sl-ed-top">
         <button className="sl-ed-back" onClick={close} disabled={!!busy} title="回去" aria-label="退出修音"><Icon name="down" size={18} /></button>
         <div className="sl-ed-title"><b>修音</b><span>{title}</span>{dirty ? <i title="有改动还没保存" /> : null}</div>
@@ -591,12 +699,12 @@ export function Editor({ id, onClose }: Props) {
         </div>}
         {data && !simple ? (
           <div className="sl-ed-key" title="整首升降几个半音（她唱的调）">
-            <button onClick={() => setKey((k) => k - 1)}>−</button>
+            <button disabled={!!busy} onClick={() => setKey((k) => Math.max(-24,k - 1))}>−</button>
             <span>{keyText(key)}{key === data.state.autoKey ? <em>自动选的</em> : <em>自动选的是{keyText(data.state.autoKey)}</em>}</span>
-            <button onClick={() => setKey((k) => k + 1)}>+</button>
+            <button disabled={!!busy} onClick={() => setKey((k) => Math.min(24,k + 1))}>+</button>
           </div>
         ) : null}
-        {data ? <button className="sl-ed-save" title={saveHint} disabled={!!busy || !dirty || unavailable || unsupported}
+        {data ? <button className="sl-ed-save" title={tune ? '请先应用或取消音高预览' : saveHint} disabled={!!busy || !!tune || !dirty || unavailable || unsupported}
           onClick={() => void save()}>{existing ? '打开已有版' : changedVoice ? '开始新学' : dirty ? '保存这首' : '已保存'}</button> : null}
       </header>
 
@@ -612,7 +720,7 @@ export function Editor({ id, onClose }: Props) {
       ) : (
         <>
           {data.voices.length > 0 && <div className="sl-ed-cast">
-            <label>演唱角色
+            <label>{simple ? '演唱角色' : '全曲角色'}
               <select aria-label="演唱角色" value={voice} disabled={!!busy} onChange={e => {
                 stop();
                 setVoice(e.target.value);
@@ -634,18 +742,17 @@ export function Editor({ id, onClose }: Props) {
                 stop(); setRate(Number(e.target.value)); setMode('her'); setNote(saveHint); e.target.blur();
               }}>{strengths.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
             </label>}
-            {!simple && <button disabled={!!busy || unavailable} onClick={() => {
-              if (playing) stop();
-              else {
-                const first = f0.findIndex(v => v > 0);
-                const from = sel ? sel.a / FPS : head.current || Math.max(0, first / FPS - .25);
-                void play('her', from, Math.min(data.durationSec, sel ? sel.b / FPS : from + 8));
-              }
-            }}>{playing ? '停止试听' : sel ? '试听选段' : '试听 8 秒'}</button>}
+            {!simple && <>
+              <button className="sl-focus-voice" disabled={!!busy} aria-pressed={focus} title="加强角色音色，关闭原唱和声" onClick={() => { stop(); setFocus(!focus); setMode('her'); }}>突出角色音色 {focus ? '✓' : ''}</button>
+              <div className="sl-ab">
+                <button aria-pressed={playing && mode==='mix'} disabled={!!busy} onClick={() => audition('mix')}>A　歌库版</button>
+                <button aria-pressed={playing && mode==='her'} disabled={!!busy || unavailable} onClick={() => audition('her')}>B　修后</button>
+              </div>
+            </>}
             {simple && <button aria-pressed={focus} disabled={!!busy || unavailable} onClick={() => {
               stop(); setFocus(!focus); setNote(focus ? '已保留原唱和声。' : '已突出角色音色。');
             }}>突出角色音色 {focus ? '✓' : ''}</button>}
-            <small aria-live="polite">{busy || (changedVoice ? saveHint : '试听不会改动原曲')}</small>
+            <small aria-live="polite">{changedVoice ? saveHint : simple ? '试听不会改动原曲' : '选句试听 · 保存更新当前版本'}</small>
           </div>}
           {simple && before ? <EasyEditor phrases={phrases} index={index} before={before} after={f0}
             select={i => { stop(); setNote(null); setPosition(phrases[i].a); }}
@@ -656,76 +763,71 @@ export function Editor({ id, onClose }: Props) {
             undo={() => history(false)} redo={() => history(true)} canUndo={canUndo} canRedo={redo.length > 0}
             busy={busy} playing={playing} mode={mode} listen={listen} time={() => preview.current?.time ?? 0}
             unavailable={unavailable} message={note} saveHint={dirty ? saveHint : undefined} /> : <>
-          <div className="sl-ed-bar">
+          <div className="sl-ed-bar sl-toolbar">
+            <div className="sl-ed-seg">
+              <button disabled={!!busy} className="sl-play" aria-label={playing ? '停止' : '播放选段'} title="空格播放或停止" onClick={toggle}><Icon name={playing ? 'pause' : 'play'} size={15}/></button>
+              <button className={loop ? 'is-on' : ''} aria-pressed={loop} aria-label="循环" onClick={() => setLoop(!loop)} title="循环选段 (L)"><Icon name="repeat" size={15}/></button>
+              <select disabled={!!busy} value={mode} aria-label="监听来源" onChange={e => { stop(); setMode(e.target.value as Mode); }}>
+                {data.supportsVocalEdits && <option value="solo" disabled={unavailable}>修后人声</option>}
+                <option value="her" disabled={unavailable}>修后混音</option><option value="mix">歌库原版</option>
+                {dryStem && <option value="dry">原人声</option>}
+                <option value="stem">{STEMS[layer][0]}分轨</option><option value="synth">乐器音</option>
+              </select>
+            </div>
             <div className="sl-ed-seg" title="工具">
-              <button className={tool === 'select' ? 'is-on' : ''} onClick={() => setTool('select')} title="选择（V）">选择</button>
-              <button className={tool === 'draw' ? 'is-on' : ''} onClick={() => setTool('draw')} title="画笔：画音高线（B）">画笔</button>
-              <button className={tool === 'cut' ? 'is-on' : ''} onClick={() => setTool('cut')} title="剪刀：点音符剪成两个，双击剪口合回去（K）">剪刀</button>
-            </div>
-            <div className="sl-ed-seg" title="学歌的每一步分出来的轨：底下的频谱看哪一轨；试听选「听这一轨」就听它">
-              {data.layers.map((l) => (
-                <button key={l} className={layer === l ? 'is-on' : ''} title={STEMS[l][1]}
-                  onClick={() => { setLayer(l); if (glow === 'off') setGlow('weak'); if (mode === 'stem' && preview.current?.playing) playSoon(head.current, lastPlay.current?.to); }}>
-                  {STEMS[l][0]}
-                </button>
-              ))}
-              <button onClick={() => setGlow((g) => (g === 'strong' ? 'weak' : g === 'weak' ? 'off' : 'strong'))} title="频谱亮度">{glow === 'strong' ? '亮' : glow === 'weak' ? '暗' : '关'}</button>
-            </div>
-            <div className="sl-ed-seg" title="试听（空格：播放 / 停）">
-              <button className={loop ? 'is-on' : ''} onClick={() => setLoop((l) => !l)} title="循环播放选中的一段（L）：边循环边改，下一圈就是改过的"><Icon name="repeat" size={15} /></button>
-              {(['synth', 'her', 'stem', 'mix'] as Mode[]).map((m) => (
-                <button key={m} className={mode === m ? 'is-on' : ''} onClick={() => setMode(m)}
-                  title={m === 'synth' ? '长笛按她要唱的音高吹，配移好调的伴奏' : m === 'her' ? '她的声音唱这一段（只渲染这一段）' : m === 'stem' ? `听底下频谱的那一轨（现在是${STEMS[layer][0]}）` : '歌库里现在的版本'}>
-                  {m === 'synth' ? '乐器音' : m === 'her' ? '她的声音' : m === 'stem' ? `听${STEMS[layer][0]}` : '歌库里的版本'}
-                </button>
-              ))}
+              <button className={tool === 'select' ? 'is-on' : ''} onClick={() => setTool('select')} title="选择、拖动、框选 (V)">选择</button>
+              <button className={tool === 'draw' ? 'is-on' : ''} onClick={() => setTool('draw')} title="画笔 (B)，Shift 直线，右键擦除">画笔</button>
+              <button className={tool === 'cut' ? 'is-on' : ''} onClick={() => setTool('cut')} title="剪刀 (K)，双击剪口合并">剪刀</button>
             </div>
             <div className="sl-ed-seg">
-              <button className={focus ? 'is-on' : ''} disabled={!!busy} aria-pressed={focus}
-                title="加强目标音色检索，关闭原唱和声。切换后按空格试听，保存后整首生效"
-                onClick={() => { stop(); setFocus(!focus); setMode('her'); setNote('已切换到她的声音，按空格试听'); }}>
-                突出角色音色 {focus ? '✓' : ''}
-              </button>
+              <select disabled={!!busy} aria-label="频谱分轨" value={layer} onChange={e => {
+                setLayer(e.target.value as Stem); if (glow === 'off') setGlow('weak'); if (mode === 'stem') stop();
+              }}>{data.layers.map(l => <option key={l} value={l}>{STEMS[l][0]}频谱</option>)}</select>
+              <button onClick={() => setGlow(g => g === 'strong' ? 'weak' : g === 'weak' ? 'off' : 'strong')} title="切换频谱亮度">{glow === 'strong' ? '亮' : glow === 'weak' ? '暗' : '关'}</button>
             </div>
-            <div className="sl-ed-seg" title="缩放">
-              <button onClick={() => roll.current?.zoom(1 / 1.5)} title={`缩小（${MOD}+滚轮）`}>−</button>
-              <button onClick={() => roll.current?.zoom(1.5)} title={`放大（${MOD}+滚轮）`}>+</button>
-              <button onClick={() => roll.current?.fit(sel)} title="缩放到选中的一段，没选中就整首（F）">{sel ? '看选中' : '看整首'}</button>
+            <div className="sl-ed-seg">
+              <button onClick={() => roll.current?.zoom(1/1.5)} title="缩小">−</button>
+              <button onClick={() => roll.current?.zoom(1.5)} title="放大">+</button>
+              <button onClick={() => roll.current?.fit(sel)} title="缩放到选区 (F)">{sel ? '选区' : '全曲'}</button>
             </div>
-            <span className="sl-ed-hint">{busy ?? note ?? hint}</span>
-            <button className="sl-ed-help" onClick={() => setHelp((h) => !h)} title="快捷键（?）">?</button>
+            <div className="sl-ed-seg sl-tools-right">
+              <button className={panel ? 'is-on' : ''} onClick={() => setPanel(!panel)} aria-pressed={panel} title="显示或收起检查器"><Icon name="tune" size={14}/> 检查器</button>
+              <button onClick={() => setHelp(!help)} title="快捷键 (?)">?</button>
+            </div>
           </div>
-          <Roll
-            data={data} raw={raw} f0={f0} keyShift={key} layer={layer} glow={glow} sel={sel} onSel={(r) => { setSel(r); if (!r) setTune(null); }}
-            tool={tool} onOp={apply} playSoon={playSoon} preview={preview} playing={playing} onPlaying={setPlaying} notes={notes}
-            head={head} playFrom={playFrom} apiRef={roll} id={id}
-          />
+          <div className="sl-pro-desk">
+            <Roll data={data} raw={raw} f0={f0} keyShift={key} layer={layer} glow={glow} sel={sel}
+              onSel={r => { if (busy) return; setSel(r); setTune(null); if (r) setScope(r.a); }}
+              tool={tool} onOp={op => { if (!busy) apply(op); }}
+              playSoon={(a,b) => { if (prefs.monitor && !busy) playSoon(a,b); }} preview={preview} playing={playing} onPlaying={setPlaying} notes={notes}
+              head={head} playFrom={playFrom} apiRef={roll} id={id} phrases={phrases} names={names} pick={pick}
+              peaks={prefs.wave ? peaks : undefined} seek={seek} prefs={prefs} scale={degrees}/>
+            {panel && <VoiceInspector data={data} global={voice} voices={resolved} phrases={phrases} index={proIndex} sel={sel}
+              dryAvailable={!!dryStem} notes={selNotes} transpose={key} busy={!!busy} rate={rate} focus={focus} prefs={prefs} configure={configure}
+              pick={pick} apply={changeVocal} preview={m => audition(m)} tune={tune} changeTune={setTune} applyTune={applyMacro}
+              close={() => setPanel(false)} tab={tab} setTab={setTab}/>}
+          </div>
           <footer className="sl-ed-foot">
-            <span className="sl-ed-sel">{sel ? `选中 ${clock(sel.a / FPS)} – ${clock(sel.b / FPS)}` : '没选中'}</span>
-            {tune && sel ? (
-              <div className="sl-ed-tune">
-                <label title="每个音的中心往最近的半音挪多少">对准 <input type="range" min={0} max={100} value={tune.center} onChange={(e) => setTune({ ...tune, center: Number(e.target.value) })} /> <b>{tune.center}%</b></label>
-                <label title="音里的起伏（颤音、漂移）压平多少；压太多会像机器">拉直 <input type="range" min={0} max={100} value={tune.flatten} onChange={(e) => setTune({ ...tune, flatten: Number(e.target.value) })} /> <b>{tune.flatten}%</b></label>
-                <button onClick={() => playSoon(sel.a / FPS, sel.b / FPS)}>听一下</button>
-                <button className="is-primary" onClick={() => { apply({ ...sel, kind: 'tune', center: tune.center / 100, flatten: tune.flatten / 100 }); setTune(null); }}>应用</button>
-                <button onClick={() => setTune(null)}>取消</button>
-              </div>
-            ) : (
-              <div className="sl-ed-actions">
-                <button disabled={!sel} onClick={() => shiftSel(12)} title="Shift+↑">升八度</button>
-                <button disabled={!sel} onClick={() => shiftSel(-12)} title="Shift+↓">降八度</button>
-                <button disabled={!sel} onClick={() => shiftSel(1)} title="↑">升半音</button>
-                <button disabled={!sel} onClick={() => shiftSel(-1)} title="↓">降半音</button>
-                <button disabled={!sel} onClick={() => setTune({ center: 100, flatten: 0 })} title="中心对准半音、压平起伏，像 Melodyne 的音高校正（双击音符 = 对准这个音）">对准 / 拉直…</button>
-                <button disabled={selNotes.length < 2} onClick={joinSel} title="选中的几个音符并成一个，拖、对准都当一个音（J）">合并</button>
-                <button disabled={!sel} onClick={resetSel} title="恢复成自动修的（Delete）">恢复自动</button>
-                <button disabled={!sel} onClick={() => sel && apply({ ...sel, kind: 'source', source: 'raw' })} title="这一段用原来测到的音（不要自动修）">用测到的</button>
-                <span className="sl-ed-gap" />
-                <button disabled={!ops.length} onClick={undo} title={`${MOD}+Z`}>撤销</button>
-                <button disabled={!redo.length} onClick={redoOne} title={`${MOD}+Shift+Z`}>重做</button>
-              </div>
-            )}
+            <span className="sl-ed-sel">{sel ? clock(sel.a/FPS)+' – '+clock(sel.b/FPS) : '未选中'}</span>
+            <div className="sl-ed-actions">
+              {tune && sel ? <>
+                <button onClick={() => reveal('音高')}>校正预览</button>
+                <button onClick={applyMacro} disabled={!!busy}>应用</button><button disabled={!!busy} onClick={() => setTune(null)}>取消</button>
+              </> : <>
+                <button disabled={!!busy || !sel} onClick={() => shiftSel(12)} title="Shift+↑">升八度</button>
+                <button disabled={!!busy || !sel} onClick={() => shiftSel(-12)} title="Shift+↓">降八度</button>
+                <button disabled={!!busy || !sel} onClick={() => shiftSel(1)} title="↑">升半音</button>
+                <button disabled={!!busy || !sel} onClick={() => shiftSel(-1)} title="↓">降半音</button>
+                <button disabled={!!busy || !sel} onClick={() => reveal('音高')}>音高校正</button>
+                <button disabled={!!busy || selNotes.length<2} onClick={joinSel} title="合并选中的音符 (J)">合并</button>
+                <button disabled={!!busy || !sel} onClick={resetSel} title="恢复自动音高 (Delete)">恢复自动</button>
+                <button disabled={!!busy || !sel} onClick={() => sel && apply({ a:sel.a,b:sel.b,kind:'source',source:'raw' })}>用原音高</button>
+              </>}
+              <button disabled={!ops.length || !!busy} onClick={undo} title={MOD+'+Z'}>撤销</button>
+              <button disabled={!redo.length || !!busy} onClick={redoOne} title={MOD+'+Shift+Z'}>重做</button>
+            </div>
           </footer>
+          <div role="status" className="sl-pro-status">{busy ?? note ?? (waveError && prefs.wave ? '原人声波形不可用，仍可使用音高轨。' : hint)}</div>
           {help ? (
             <div className="sl-ed-keys" onClick={() => setHelp(false)}>
               <div onClick={(e) => e.stopPropagation()}>
@@ -746,7 +848,8 @@ interface RollProps {
   layer: Stem; glow: 'strong' | 'weak' | 'off';
   sel: Range | null; onSel: (s: Range | null) => void;
   tool: Tool; onOp: (op: EditOp) => void; playSoon: (from: number, to?: number) => void;
-  notes: Note[];
+  notes: Note[]; phrases: Phrase[]; names: ReturnType<typeof summarize>[]; pick:(i:number, play?:boolean)=>void;
+  prefs: Preferences; scale?: number[]; peaks?: number[]; seek:(t:number)=>void;
   preview: React.MutableRefObject<Preview | null>; playing: boolean; onPlaying: (v: boolean) => void;
   head: React.MutableRefObject<number>; playFrom: React.MutableRefObject<number>;
   apiRef: React.MutableRefObject<RollApi | null>;
@@ -764,6 +867,8 @@ const overlaps = (n: Range, r: Range | null) => !!r && n.a < r.b && n.b > r.a;
 
 function Roll(props: RollProps) {
   const { id, data, raw, f0, keyShift, layer, glow, sel, onSel, tool, onOp, playSoon, preview, playing, onPlaying, head, playFrom, apiRef, notes } = props;
+  const { phrases, names, pick, prefs, scale, peaks, seek } = props;
+  const navActive = useRef(false);
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState({ w: 900, h: 480 });
@@ -778,12 +883,12 @@ function Roll(props: RollProps) {
   const v = view.current;
   const W = size.w, H = size.h;
   (window as unknown as { __singinglabRoll: unknown }).__singinglabRoll = { view: v, keyw: KEYW, ruler: RULER }; // 调试用
-  const span = () => (W - KEYW) / v.pps;
+  const span = () => Math.max(1,W - KEYW) / v.pps;
   const rows = () => (H - RULER) / v.spx;
   const tidy = () => {
-    v.pps = clamp(v.pps, Math.max(4, (W - KEYW) / (dur + 2)), 800);
+    v.pps = clamp(v.pps, Math.max(.0001,(W - KEYW) / Math.max(.01,dur)), 800);
     v.spx = clamp(v.spx, 6, 32);
-    v.t0 = clamp(v.t0, 0, Math.max(0, dur - span() * 0.5));
+    v.t0 = clamp(v.t0, 0, Math.max(0, dur - span()));
     v.top = clamp(v.top, MIDI_LO + rows(), MIDI_HI);
   };
   const x = (t: number) => KEYW + (t - v.t0) * v.pps;
@@ -796,13 +901,31 @@ function Roll(props: RollProps) {
     const ms = notes.map((n) => n.midi).sort((a, b) => a - b);
     if (ms.length) {
       const lo = ms[Math.floor(ms.length * 0.05)], hi = ms[Math.floor(ms.length * 0.95)];
-      v.top = Math.round((lo + hi) / 2 + rows() / 2);
+      const h = wrap.current?.clientHeight || H;
+      v.top = Math.round((lo + hi) / 2 + (h - RULER) / (2 * v.spx));
       v.t0 = Math.max(0, (sel?.a ?? notes[0].a) / FPS - 1.5);
     }
-    tidy(); redraw();
-  }, [notes.length > 0, H]); // eslint-disable-line react-hooks/exhaustive-deps
+    redraw();
+  }, [notes.length > 0]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    const h = wrap.current?.clientHeight;
+    if (h && h !== H) return; // 首帧先等 ResizeObserver 读到真实高度。
+    tidy(); redraw();
+  }, [W,H]);
   apiRef.current = {
+    reveal(r) {
+      const a = r.a / FPS, b = r.b / FPS;
+      if (b - a > .92 * span()) { v.pps = (W - KEYW) / (b - a + .65); v.t0 = a - .25; }
+      else if (a < v.t0 + .05 * span() || b > v.t0 + .95 * span()) v.t0 = a - .12 * span();
+      const inside = notes.filter(n => overlaps(n,r)).map(n=>n.midi);
+      if (inside.length) {
+        const lo = Math.min(...inside), hi = Math.max(...inside);
+        if (hi - lo + 4 > rows()) v.spx = (H-RULER)/(hi-lo+4);
+        if (lo < v.top - rows()+1 || hi > v.top-1) v.top = (lo+hi+rows())/2;
+      }
+      tidy(); redraw();
+    },
     fit(r) {
       const a = r ? r.a / FPS : 0, b = r ? r.b / FPS : dur;
       const pad = (b - a) * 0.08 + 0.2;
@@ -830,12 +953,13 @@ function Roll(props: RollProps) {
     img.src = api.editSpecUrl(id, layer);
     spec.current = null;
     redraw();
+    return () => { img.onload = null; };
   }, [id, layer, redraw]);
 
   useEffect(() => {
     const el = wrap.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }));
+    const ro = new ResizeObserver(() => setSize({ w: Math.max(KEYW+1, el.clientWidth), h: Math.max(RULER+1, el.clientHeight) }));
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
@@ -849,13 +973,13 @@ function Roll(props: RollProps) {
       if (!p?.playing) { onPlaying(false); redraw(); return; }
       head.current = p.time;
       // 放完由音频节点自己报（Preview.onEnd），这里只画播放头
-      if (!drag.current && (head.current > v.t0 + span() * 0.92 || head.current < v.t0)) { v.t0 = head.current - span() * 0.1; tidy(); }
+      if (prefs.follow && !navActive.current && !drag.current && (head.current > v.t0 + span() * 0.92 || head.current < v.t0)) { v.t0 = head.current - span() * 0.1; tidy(); }
       redraw();
       raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [playing]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [playing,prefs.follow,W,H]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 滚轮：要拦住浏览器自己的缩放、翻页，所以用不被动的监听
   useEffect(() => {
@@ -908,9 +1032,10 @@ function Roll(props: RollProps) {
       const black = [1, 3, 6, 8, 10].includes(((m % 12) + 12) % 12);
       g.fillStyle = black ? '#0a0f1d' : '#0e1528';
       g.fillRect(KEYW, y(m + 0.5), W - KEYW, v.spx);
+      if (scale?.includes((m%12+12)%12)) { g.fillStyle='rgba(100,188,208,.08)'; g.fillRect(KEYW,y(m+.5),W-KEYW,v.spx); }
       if (m % 12 === 0) { g.fillStyle = 'rgba(255,255,255,.08)'; g.fillRect(KEYW, y(m - 0.5), W - KEYW, 1); }
     }
-    // 她唱着不哑的音域（按现在的调换算回原调的位置）
+    // 参考音域（按现在的调换算回原调的位置）
     g.fillStyle = 'rgba(120,190,255,.12)';
     g.fillRect(KEYW, y(HER_HIGH - keyShift + 0.5), W - KEYW, (HER_HIGH - HER_LOW + 1) * v.spx);
     g.strokeStyle = 'rgba(140,205,255,.6)'; g.setLineDash([4, 4]); g.lineWidth = 1;
@@ -924,7 +1049,7 @@ function Roll(props: RollProps) {
       g.restore();
     }
     // 拍子线没有，用秒的竖线帮眼睛对齐
-    const step = v.pps > 160 ? 0.5 : v.pps > 60 ? 1 : v.pps > 20 ? 5 : 15;
+    const step = v.pps > 160 ? 0.5 : v.pps > 60 ? 1 : v.pps > 20 ? 5 : Math.max(10, Math.ceil(45/v.pps/5)*5);
     g.fillStyle = 'rgba(255,255,255,.035)';
     for (let s = Math.ceil(v.t0 / step) * step; s < t1; s += step) g.fillRect(x(s), RULER, 1, H - RULER);
     // 选中的一段
@@ -937,7 +1062,7 @@ function Roll(props: RollProps) {
     g.beginPath();
     let pen = false;
     for (let i = a0; i < a1; i++) {
-      const diff = raw[i] > 0 && f0[i] > 0 && Math.abs(midiOf(raw[i]) - midiOf(f0[i])) > 1;
+      const diff = prefs.original && raw[i] > 0 && f0[i] > 0 && Math.abs(midiOf(raw[i]) - midiOf(f0[i])) > 1;
       if (!diff) { pen = false; continue; }
       const px = x(i / FPS), py = y(midiOf(raw[i]));
       if (pen) g.lineTo(px, py); else g.moveTo(px, py);
@@ -956,7 +1081,7 @@ function Roll(props: RollProps) {
       const picked = overlaps(n, sel);
       const nx = x(n.a / FPS), nw = Math.max(3, (n.b - n.a) / FPS * v.pps - 1), ny = y(row) - v.spx * 0.46, nh = v.spx * 0.92;
       g.fillStyle = out ? (picked ? 'rgba(255,120,145,.95)' : 'rgba(236,92,118,.72)') : picked ? 'rgba(96,168,255,.98)' : 'rgba(62,126,224,.72)';
-      g.beginPath(); g.roundRect(nx, ny, nw, nh, 3); g.fill();
+      g.beginPath(); g.roundRect(nx, ny, nw, nh, Math.min(nh*.48,nw/2)); g.fill();
       g.lineWidth = picked || hov === n ? 1.6 : 1;
       g.strokeStyle = picked ? '#ffffff' : hov === n ? 'rgba(220,236,255,.95)' : out ? 'rgba(255,170,185,.7)' : 'rgba(160,205,255,.6)';
       g.stroke();
@@ -1014,11 +1139,34 @@ function Roll(props: RollProps) {
       g.fillRect(x(s), 0, 1, Math.abs(s / label - Math.round(s / label)) < 1e-6 ? 8 : 4);
       if (Math.abs(s / label - Math.round(s / label)) < 1e-6) g.fillText(clock(s).replace(/\.0$/, ''), x(s) + 3, 1);
     }
-    g.font = '12px system-ui, sans-serif'; g.fillStyle = 'rgba(235,242,255,.85)';
-    for (const l of data.lyrics) {
-      if (l.end < v.t0 || l.start > t1) continue;
-      g.fillText(l.text, Math.max(KEYW + 2, x(l.start)), 15);
+    // 与音高轨共享同一时轴，波形取自真实人声。按句裁切文字，不让长台词盖住下一句。
+    g.save(); g.beginPath(); g.rect(KEYW,14,W-KEYW,RULER-14); g.clip();
+    for (let j = 0; j < phrases.length; j++) {
+      const q = phrases[j]; if (q.b/FPS < v.t0 || q.a/FPS > t1) continue;
+      const left=x(q.a/FPS), right=x(q.b/FPS), w=right-left;
+      const active = playing ? q.a <= head.current*FPS && head.current*FPS < q.b : overlaps(q,sel);
+      const label = names[j], color=colorFor(label.id);
+      g.fillStyle=active?'#223d60':'#151f32';g.fillRect(left,17,Math.max(1,w-1),RULER-19);
+      g.fillStyle=color;g.fillRect(left,17,Math.min(w,2),RULER-19);
+      if (w<12) continue;
+      g.save();g.beginPath();g.rect(left+2,17,w-4,RULER-19);g.clip();
+      const l = Math.max(left,KEYW) + 6;
+      g.font='600 11px "Microsoft YaHei UI",sans-serif';g.fillText(label.text + (label.edited ? '  •' : ''),l,20);
+      g.font='12px "Microsoft YaHei UI",sans-serif';g.fillStyle=active?'#fff':'#c4d3ea';
+      g.fillText(q.text || '人声 ' + String(j+1).padStart(2,'0'),l,36);
+      g.restore();
     }
+    if (peaks?.length) {
+      g.fillStyle='#8fcfecaa';
+      for(let px=KEYW;px<W;px++) {
+        const a=Math.floor(tAt(px)/dur*peaks.length), b=Math.ceil(tAt(px+1)/dur*peaks.length);
+        let peak=0;for(let k=a;k<b;k++) peak=Math.max(peak,peaks[k]||0);
+        g.fillRect(px,68-peak*14,1,peak*28);
+      }
+    }
+    g.restore();
+    g.font='11px "Microsoft YaHei UI",sans-serif';g.fillStyle='#95aed0';g.fillText('角色',8,20);g.fillText('台词',8,36);
+    if (peaks) g.fillText('人声',8,61);
     // 播放头
     if (head.current >= v.t0 && head.current <= t1) { g.fillStyle = '#7fd0ff'; g.fillRect(x(head.current) - 0.75, 0, 1.5, H); }
     // 提示：拖的时候说改成了什么；指着音符时说它是什么音、偏多少
@@ -1059,7 +1207,11 @@ function Roll(props: RollProps) {
     try { (e.target as HTMLElement).setPointerCapture(e.pointerId); } catch { /* 拿不到也能拖，只是拖出画布就停 */ }
     if (e.button === 1) { e.preventDefault(); drag.current = { kind: 'pan', x0: px, y0: py, t0: v.t0, top: v.top }; return; }
     if (px < KEYW) return;
-    if (py < RULER) { head.current = clamp(tAt(px), 0, dur); drag.current = { kind: 'scrub' }; redraw(); return; }
+    if (py >= 16 && py < 54) {
+      const i = phrases.findIndex(q => q.a <= tAt(px)*FPS && q.b > tAt(px)*FPS);
+      if (i >= 0) { pick(i); return; }
+    }
+    if (py < RULER) { seek(clamp(tAt(px), 0, dur)); drag.current = { kind: 'scrub' }; redraw(); return; }
     const i = clamp(Math.round(tAt(px) * FPS), 0, f0.length - 1);
     if (tool === 'cut') {
       const n = hitNote(px, py);
@@ -1079,7 +1231,8 @@ function Roll(props: RollProps) {
     const n = hitNote(px, py);
     if (n) {
       const inSel = overlaps(n, sel);
-      const range = e.shiftKey && sel ? { a: Math.min(sel.a, n.a), b: Math.max(sel.b, n.b) } : inSel && sel ? sel : { a: n.a, b: n.b };
+      const wholeLine = phrases.some(q => q.a === sel?.a && q.b === sel.b);
+      const range = e.shiftKey && sel ? { a: Math.min(sel.a, n.a), b: Math.max(sel.b, n.b) } : inSel && sel && !wholeLine ? sel : { a: n.a, b: n.b };
       onSel(range);
       drag.current = { kind: 'note', note: n, range, y0: py, d: 0 };
       preview.current?.holdTone(hzOf(n.midi + keyShift));
@@ -1105,15 +1258,16 @@ function Roll(props: RollProps) {
       v.top = d.top + (py - d.y0) / v.spx;
       tidy();
     } else if (d.kind === 'scrub') {
-      head.current = clamp(tAt(px), 0, dur);
+      seek(clamp(tAt(px), 0, dur));
     } else if (d.kind === 'note') {
       const raw0 = (d.y0 - py) / v.spx;
-      const dd = e.altKey ? Math.round(raw0 * 10) / 10 : Math.round(raw0);
+      const dd = e.altKey || prefs.grid === 'free' ? Math.round(raw0 * 100) / 100
+        : !Math.round(raw0) ? 0 : scale ? snapMidi(Math.round(d.note.midi) + raw0, scale) - Math.round(d.note.midi) : Math.round(raw0);
       if (dd !== d.d) { d.d = dd; preview.current?.moveTone(hzOf(d.note.midi + dd + keyShift)); }
     } else if (d.kind === 'sel') {
       if (Math.abs(px - d.x0) > 3) d.moved = true;
       if (d.moved) {
-        const r = { a: Math.min(d.a, i), b: Math.max(d.a, i) };
+        const r = { a: Math.min(d.a, i), b: Math.max(d.a, i)+1 };
         onSel(d.base ? { a: Math.min(d.base.a, r.a), b: Math.max(d.base.b, r.b) } : r);
       }
     } else if (d.kind === 'draw') {
@@ -1138,7 +1292,7 @@ function Roll(props: RollProps) {
         playSoon(Math.max(0, d.range.a / FPS - 0.3), d.range.b / FPS + 0.3); // 松手后用选的试听方式听一下改好的这段
       }
     } else if (d.kind === 'sel') {
-      if (!d.moved) { onSel(d.base); if (!d.base) head.current = d.a / FPS; }
+      if (!d.moved) { onSel(d.base); if (!d.base) seek(d.a / FPS); }
     } else if (d.kind === 'draw') {
       if (d.hz.size) {
         const idx = [...d.hz.keys()];
@@ -1162,6 +1316,11 @@ function Roll(props: RollProps) {
 
   const onDouble = (e: React.MouseEvent) => {
     const { px, py } = pos(e);
+    if (py < RULER) {
+      const j = phrases.findIndex(q => q.a <= tAt(px)*FPS && q.b > tAt(px)*FPS);
+      if (j >= 0 && py >= 16) pick(j,true);
+      return;
+    }
     if (tool === 'cut') {
       // 双击剪口（两个挨着的音符中间）：合回去
       const i = Math.round(tAt(px) * FPS);
@@ -1172,7 +1331,7 @@ function Roll(props: RollProps) {
     if (tool !== 'select') return;
     const n = hitNote(px, py);
     if (!n) return;
-    onOp({ a: n.a, b: n.b, kind: 'snap' }); // 和 Melodyne 一样：双击音符对准最近的半音
+    onOp(scale ? { a:n.a,b:n.b,kind:'tune',center:1,flatten:0,scale } : { a: n.a, b: n.b, kind: 'snap' }); // 和 Melodyne 一样：双击音符对准最近的半音
     onSel({ a: n.a, b: n.b });
     playSoon(Math.max(0, n.a / FPS - 0.3), n.b / FPS + 0.3);
   };
@@ -1188,64 +1347,17 @@ function Roll(props: RollProps) {
           onMouseDown={(e) => { if (e.button === 1) e.preventDefault(); }}
         />
         <div className="sl-ed-legend">
-          <span><i className="w" />她要唱的音</span>
-          <span><i className="o" />原来测到的（被和声带偏的地方）</span>
-          <span><i className="b" />她唱着不哑的音域</span>
-          <span><i className="r" />出了音域的音</span>
+          <span><i className="w" />目标音高</span>
+          {prefs.original && <span><i className="o" />原始音高</span>}
+          <span><i className="b" />参考音域</span>
+          <span><i className="r" />超出参考音域</span>
         </div>
       </div>
-      <Overview notes={notes} dur={dur} view={v} span={span()} head={head.current} sel={sel} keyShift={keyShift}
-        onJump={(t) => { v.t0 = t - span() / 2; tidy(); redraw(); }} />
-    </div>
-  );
-}
-
-/** 整首的缩略图：所有音符、选中的一段、播放头、现在看着的那一块。点 / 拖 跳过去 */
-function Overview({ notes, dur, view, span, head, sel, keyShift, onJump }: {
-  notes: Note[]; dur: number; view: { t0: number }; span: number; head: number; sel: Range | null; keyShift: number; onJump: (t: number) => void;
-}) {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const [w, setW] = useState(800);
-  const H = 40;
-  useEffect(() => {
-    const el = canvas.current?.parentElement;
-    if (!el) return;
-    const ro = new ResizeObserver(() => setW(el.clientWidth));
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-  const ms = useMemo(() => notes.map((n) => n.midi), [notes]);
-  const lo = ms.length ? Math.min(...ms) - 1 : 48, hi = ms.length ? Math.max(...ms) + 1 : 72;
-  useEffect(() => {
-    const c = canvas.current;
-    if (!c) return;
-    const dpr = window.devicePixelRatio || 1;
-    c.width = Math.round(w * dpr); c.height = Math.round(H * dpr);
-    const g = c.getContext('2d')!;
-    g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    g.fillStyle = '#0a0e1a'; g.fillRect(0, 0, w, H);
-    const X = (t: number) => (t / dur) * w;
-    const Y = (m: number) => H - 4 - ((m - lo) / (hi - lo)) * (H - 8);
-    if (sel) { g.fillStyle = 'rgba(140,200,255,.14)'; g.fillRect(X(sel.a / FPS), 0, Math.max(2, X((sel.b - sel.a) / FPS)), H); }
-    for (const n of notes) {
-      const row = Math.round(n.midi);
-      const out = row + keyShift > HER_HIGH || row + keyShift < HER_LOW;
-      g.fillStyle = out ? 'rgba(236,92,118,.85)' : 'rgba(110,170,255,.8)';
-      g.fillRect(X(n.a / FPS), Y(row) - 1, Math.max(1, X((n.b - n.a) / FPS)), 2);
-    }
-    g.strokeStyle = 'rgba(255,255,255,.7)'; g.lineWidth = 1;
-    g.strokeRect(X(view.t0) + 0.5, 0.5, Math.max(4, X(span)) - 1, H - 1);
-    g.fillStyle = '#7fd0ff'; g.fillRect(X(head), 0, 1.5, H);
-  });
-  const jump = (e: React.PointerEvent) => {
-    const r = canvas.current!.getBoundingClientRect();
-    onJump(((e.clientX - r.left) / r.width) * dur);
-  };
-  return (
-    <div className="sl-ed-overview" title="整首：点 / 拖 跳过去">
-      <canvas ref={canvas} style={{ width: w, height: H }}
-        onPointerDown={(e) => { e.preventDefault(); try { (e.target as HTMLElement).setPointerCapture(e.pointerId); } catch { /* 无所谓 */ } jump(e); }}
-        onPointerMove={(e) => { if (e.buttons & 1) jump(e); }} />
+      <PitchOverview notes={notes} dur={dur} view={v} span={span()} head={head.current} sel={sel} keyShift={keyShift}
+        phrases={phrases} envelope={peaks} minSpan={Math.max(1,W-KEYW)/800}
+        onGestureChange={active => { navActive.current=active; }}
+        onSeek={sec => { seek(sec); redraw(); }}
+        onView={(start, seconds) => { v.pps=Math.max(1,W-KEYW)/seconds; v.t0=start; tidy(); redraw(); }}/>
     </div>
   );
 }

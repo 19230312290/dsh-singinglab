@@ -2,7 +2,7 @@
 
 # 逐句修音 · 用两种声音唱四句
 
-这篇对应 [0.0.3-local.11 开发分支](https://github.com/19230312290/dsh-singinglab/tree/fix/singinglab-stability)。如果专业修音页只有「对准 / 拉直」，先看下面的安装步骤。新版在钢琴卷帘上方会显示角色、台词和人声波形，右侧有「人声 / 音高 / 台词 / 设置」四个标签。
+这篇对应 [0.0.3-local.11 主线源码](https://github.com/19230312290/dsh-singinglab/tree/main)。如果专业修音页只有「对准 / 拉直」，先看下面的安装步骤。新版在钢琴卷帘上方会显示角色、台词和人声波形，右侧有「人声 / 音高 / 台词 / 设置」四个标签。
 
 <a name="build" id="build"></a>
 
@@ -11,17 +11,14 @@
 先[备份已有歌库和设置](./guide.md#versions)。需要 Git、Node.js 和 npm，建议使用已验证的 Node.js 26 环境。在准备长期保留的目录中运行以下命令。
 
 ```bash
-git clone --branch fix/singinglab-stability --single-branch https://github.com/19230312290/dsh-singinglab.git singinglab-local11
+git clone --branch main https://github.com/19230312290/dsh-singinglab.git singinglab-local11
 cd singinglab-local11
-git checkout --detach 82a7ac2a9774d0ca962d120f2df5930cf6bcb9a4
-npm install
-npm run check
-npm test
-npm run build
+npm ci
+npm run verify
 npm pack
 ```
 
-以上命令固定到[截图对应的提交](https://github.com/19230312290/dsh-singinglab/commit/82a7ac2a9774d0ca962d120f2df5930cf6bcb9a4)。构建后，在 DSH NEXT 的「插件管理 → 安装插件」填入 `dsh-singinglab-0.0.3-local.11.tgz` 的绝对路径，重启 DSH NEXT。已经安装过其他版本时，保留一份在用的插件即可。原来的歌库和模型在数据目录中，安装包里没有示例录音或角色模型。
+看到测试与打包检查通过后，以最后一行输出的文件名为准。例如当前版本，在 DSH NEXT 的「插件管理 → 安装插件」填入 `dsh-singinglab-0.0.3-local.11.tgz` 的绝对路径，重启 DSH NEXT。已经安装过其他版本时，保留一份在用的插件即可。原来的歌库和模型在数据目录中，安装包里没有示例录音或角色模型。
 
 ## 第一次分唱
 

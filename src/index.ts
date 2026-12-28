@@ -23,12 +23,14 @@
  *   GET  /api/dsh-singinglab/edit?id=…                 音高（测到的 raw、自动修过的 plan，base64 float32，10 ms 一帧）、调、做过的改动、歌词
  *   GET  /api/dsh-singinglab/edit-spec?id=…&layer=…    频谱图 PNG，学歌每一步的分轨：orig 原曲 / inst 伴奏 / vocals 人声（含和声）/ lead 主唱 / back 和声 / dry 干声
  *   GET  /api/dsh-singinglab/edit-audio?id=…&name=…    上面这些分轨的音频；accomp 伴奏 + 和声（&key= 移到这个调）；phrase 刚渲染的那一句
- *   POST /api/dsh-singinglab/edit-phrase {id, start, end, f0, key}   用她的声音渲染这一句（和伴奏混好）
+ *   POST /api/dsh-singinglab/edit-phrase {id, start, end, f0, key, ops?, vocalOnly?}   按分句角色和局部设置渲染，可只听人声
  *   POST /api/dsh-singinglab/edit-save   {id, f0, key, ops}           整首重新转、重新混音，换掉 mix.mp3
  *
  * 数据目录：DSH_HOME/dsh-singinglab。歌库目录默认是其中的 songs，设置里可以再加别的目录（只读）。
  */
 
+import { createHash } from 'node:crypto';
+import { decodeLyrics, LYRICS_BYTES, parseLyrics } from './lyricsText';
 import { createReadStream } from 'node:fs';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -47,6 +49,7 @@ import { compose } from './pitch';
 import { Library, validId } from './library';
 import { registerLyricsImport } from './lyricsImport';
 import { saveAsVersion } from './editVersion';
+import { checkEditOps, checkVoiceId, EditInputError, resolveVocalEdits } from './vocalEdits';
 
 export const name = 'dsh-singinglab';
 export const inject = ['connection'];
@@ -198,7 +201,7 @@ export function apply(ctx: HostContext): void {
         try {
           return await fetch(request);
         } catch (err) {
-          return json({ ok: false, error: (err as Error).message }, 500);
+          return json({ ok: false, error: (err as Error).message }, err instanceof EditInputError ? 400 : 500);
         }
       },
     }), `dsh-singinglab ${path}`);
@@ -223,6 +226,16 @@ export function apply(ctx: HostContext): void {
   });
 
   // ── 修音页 ──
+  // 按未编辑的基频匹配本机时间稿，同源的不同角色共用。只读，不改播放页或歌曲原始歌词。
+  async function localCues(raw: Float32Array, seconds: number) {
+    const key = createHash('sha256').update(raw).digest('hex');
+    const path = join(dataDir, 'edit-cues', key + '.bcc');
+    try {
+      const entry = await stat(path);
+      if (!entry.isFile() || entry.size > LYRICS_BYTES) return [];
+      return parseLyrics(decodeLyrics(await readFile(path)), seconds).lines;
+    } catch { return []; } // 缺失或格式错误时按实际发声自动分句。
+  }
   /** 能修的歌：在自己的歌库目录里（别的目录只读），学的时候留下了 edit/ */
   const editable = async (id: string | null) => {
     if (!validId(id)) throw new Error('bad id');
@@ -233,13 +246,35 @@ export function apply(ctx: HostContext): void {
     return { dir, edit: editDir(dir), rt: await studio!.editRuntime(dir) };
   };
   const f0In = (s: unknown) => (typeof s === 'string' && s.length < 4_000_000 ? s : null);
-  const editVoice = async (body: { voiceId?: string; focusRate?: number }, managed: boolean) => {
-    if (!managed || !body.voiceId) return;
-    const v = await studio!.voices.get(body.voiceId);
-    if (!v) throw new Error('选中的角色已移除，请重新选择');
+  /** 音高已由网页合成；逐句人声只接收可撤销的参数记录，路径和模型由本机声音库决定。 */
+  type EditRequest = { id?: string; f0?: string; key?: number; ops?: EditOp[]; voiceFocus?: boolean; voiceId?: string; focusRate?: number };
+  const editVoices = async (body: EditRequest, managed: boolean, ops: EditOp[], frames: number, preview?: { start: number; end: number }) => {
+    if ('override' in body || 'vocalEdits' in body || 'rvcModel' in body || 'rvcIndex' in body)
+      throw new EditInputError('修音不能直接指定声音模型路径，请从声音库选择角色');
+    checkVoiceId(body.voiceId);
+    checkEditOps(ops, frames);
+    // 保留绝对帧，前后各 0.6 秒与 Python 的 PAD 保持一致。别处失效的角色不阻塞这一句的试听。
+    const edits = resolveVocalEdits(ops, frames).filter(e => !preview ||
+      (e.b > Math.floor((preview.start - .6) * 100) && e.a < Math.ceil((preview.end + .6) * 100)));
+    const needsVoices = !!body.voiceId || edits.some(e => !!e.voiceId);
+    if (needsVoices && !managed) throw new EditInputError('手动模式不能在修音页更换模型');
+    const voices = new Map((needsVoices ? await studio!.voices.list() : []).map(v => [v.id, v]));
     const rate = body.focusRate;
-    return { voice: v.name, voiceId: v.id, rvcModel: v.model, rvcIndex: v.index ?? '', indexRate: v.indexRate ?? .3,
-      focusRate: typeof rate === 'number' && rate >= .75 && rate <= .95 ? rate : settings.focusRate };
+    const getVoice = (id: string, start?: number) => {
+      const v = voices.get(id);
+      if (!v) throw new EditInputError((start === undefined ? '整首' : (start / 100).toFixed(2) + ' 秒') + '选中的角色已移除，请重新选择');
+      return { voice: v.name, voiceId: v.id, rvcModel: v.model, rvcIndex: v.index ?? '', indexRate: v.indexRate ?? .3,
+        focusRate: typeof rate === 'number' && rate >= .75 && rate <= .95 ? rate : settings.focusRate };
+    };
+    return {
+      override: body.voiceId ? getVoice(body.voiceId) : undefined,
+      vocalEdits: edits.map(({ kind, ...e }) => e.voiceId ? { ...e, override: getVoice(e.voiceId, e.a) } : e),
+    };
+  };
+  const framesOf = (f0: string) => {
+    const bytes = Buffer.from(f0, 'base64').byteLength;
+    if (!bytes || bytes % 4 !== 0) throw new EditInputError('音高数据不完整，请重新打开修音页');
+    return bytes / 4;
   };
   /** 学歌每一步的分轨（按流水线的顺序）；以前学的歌可能只有其中几轨 */
   const STEMS: Array<[string, string, string]> = [
@@ -261,8 +296,9 @@ export function apply(ctx: HostContext): void {
       const [raw, plan, state] = await Promise.all([readNpy(join(edit, 'raw.npy')), readNpy(join(edit, 'plan.npy')), readEditState(dir)]);
       if (!raw) throw new Error('这首的音高读不到');
       const k = Math.max(-24, Math.min(24, Math.round(key)));
-      const out = await worker.call(rt, { cmd: 'save', dir: edit, cfg: rt.cfg, f0: b64(compose(raw, plan, ops)), key: k, voiceFocus: state.voiceFocus });
-      await writeEditState(dir, { ...state, key: k, ops: ops.slice(0, 2000) });
+      const { vocalEdits } = await editVoices({ focusRate: rt.focusRate }, rt.managed, ops, (plan ?? raw).length);
+      const out = await worker.call(rt, { cmd: 'save', dir: edit, cfg: rt.cfg, f0: b64(compose(raw, plan, ops)), key: k, voiceFocus: state.voiceFocus, vocalEdits });
+      await writeEditState(dir, { ...state, key: k, ops });
       pushCommand({ type: 'edited', songId: id });
       return { sec: out.sec };
     },
@@ -283,10 +319,10 @@ export function apply(ctx: HostContext): void {
       if (!missing) void worker.call(rt, { cmd: 'warm', dir: edit, cfg: rt.cfg, key: state.key, voiceFocus: state.voiceFocus }).catch(() => {});
       return json({
         voices: voices.map(({ id, name, index }) => ({ id, name, index: !!index })),
-        supportsVersions: true, voiceId: selected?.id ?? '', voiceName: rt.voice, voiceMissing: missing,
+        supportsVersions: true, supportsVocalEdits: true, voiceId: selected?.id ?? '', voiceName: rt.voice, voiceMissing: missing,
         focusRate: rt.focusRate ?? .75, defaultRate: settings.focusRate, defaultVoice: settings.voice,
         ok: true, id, title: song?.title ?? id, artist: song?.artist ?? '', durationSec: info.durationSec, frames: info.frames,
-        raw: b64(raw), plan: plan ? b64(plan) : null, state, lyrics: song?.lyrics ?? [],
+        raw: b64(raw), plan: plan ? b64(plan) : null, state, lyrics: song?.lyrics?.length ? song.lyrics : await localCues(raw, info.durationSec),
         layers: await stemsIn(edit),
       });
     } catch (err) {
@@ -317,16 +353,20 @@ export function apply(ctx: HostContext): void {
   });
 
   route('/api/dsh-singinglab/edit-phrase', ['POST'], async (request) => {
-    const body = await request.json().catch(() => ({})) as { id?: string; start?: number; end?: number; f0?: string; key?: number; voiceFocus?: boolean; voiceId?: string; focusRate?: number };
-    const { edit, rt } = await editable(body.id ?? null);
+    const body = await request.json().catch(() => ({})) as EditRequest & { start?: number; end?: number; vocalOnly?: boolean };
+    const { dir, edit, rt } = await editable(body.id ?? null);
     const f0 = f0In(body.f0);
-    if (!f0 || !(Number(body.end) > Number(body.start))) return json({ ok: false, error: '要渲染哪一段？' }, 400);
-    const out = await worker.call(rt, { cmd: 'phrase', dir: edit, cfg: rt.cfg, override: await editVoice(body, rt.managed), voiceFocus: body.voiceFocus === true, start: Number(body.start), end: Math.min(Number(body.end), Number(body.start) + 60), f0, key: Number(body.key) || 0 });
+    const start = Number(body.start), end = Math.min(Number(body.end), start + 60);
+    if (!f0 || !Number.isFinite(start) || start < 0 || !(end > start)) return json({ ok: false, error: '要渲染哪一段？' }, 400);
+    const ops = body.ops === undefined ? (await readEditState(dir)).ops : body.ops;
+    const voices = await editVoices(body, rt.managed, ops, framesOf(f0), { start, end });
+    const out = await worker.call(rt, { cmd: 'phrase', dir: edit, cfg: rt.cfg, ...voices, voiceFocus: body.voiceFocus === true,
+      start, end, f0, key: Number(body.key) || 0, vocalOnly: body.vocalOnly === true });
     return json({ ok: true, start: out.start, end: out.end, renderSec: out.renderSec });
   });
 
   route('/api/dsh-singinglab/edit-save', ['POST'], async (request) => {
-    const body = await request.json().catch(() => ({})) as { id?: string; f0?: string; key?: number; ops?: EditOp[]; voiceFocus?: boolean; voiceId?: string; focusRate?: number; newVersion?: boolean };
+    const body = await request.json().catch(() => ({})) as EditRequest & { newVersion?: boolean };
     const { dir, rt } = await editable(body.id ?? null);
     const f0 = f0In(body.f0);
     if (!f0) return json({ ok: false, error: '没有音高' }, 400);
@@ -335,12 +375,12 @@ export function apply(ctx: HostContext): void {
     const voiceFocus = typeof body.voiceFocus === 'boolean' ? body.voiceFocus : state.voiceFocus;
     const song = await library.detail(body.id!);
     if (!song) throw new Error('歌曲位置已变化，请重新打开');
-    if (body.voiceId && !rt.managed) throw new Error('手动模式不能在修音页更换模型');
-    const override = await editVoice(body, rt.managed);
+    const ops = body.ops === undefined ? state.ops : body.ops;
+    const { override, vocalEdits } = await editVoices(body, rt.managed, ops, framesOf(f0));
     const render = async (dest: string) => {
       const cfg = dest === dir ? rt.cfg : join(dest, 'recipe.json');
-      const out = await worker.call(rt, { cmd: 'save', dir: editDir(dest), cfg, override, f0, key, voiceFocus });
-      await writeEditState(dest, { ...state, key, voiceFocus, ops: Array.isArray(body.ops) ? body.ops.slice(0, 2000) : state.ops });
+      const out = await worker.call(rt, { cmd: 'save', dir: editDir(dest), cfg, override, f0, key, voiceFocus, vocalEdits });
+      await writeEditState(dest, { ...state, key, voiceFocus, ops });
       return { sec: out.sec, editedAt: out.editedAt };
     };
     if (body.newVersion && !override) throw new Error('请重新选择要新学的角色');

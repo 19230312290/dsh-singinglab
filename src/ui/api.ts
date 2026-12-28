@@ -6,7 +6,7 @@ export type { Job } from '../learner';
 export interface Hit { bvid: string; page: number; title: string; up: string; durationSec: number; views: number; cover: string; guess: string }
 
 export type { LyricLine, Section, SongDetail, SongSummary } from '../library';
-export type { EditOp } from '../editor';
+export type { EditOp, VocalEdit } from '../editor';
 
 /** 学歌每一步的分轨：原曲 → 伴奏 / 人声（含和声）→ 主唱 / 和声 → 干声（去混响） */
 export type Stem = 'orig' | 'inst' | 'vocals' | 'lead' | 'back' | 'dry';
@@ -14,6 +14,7 @@ export type Stem = 'orig' | 'inst' | 'vocals' | 'lead' | 'back' | 'dry';
 /** 修音页要的：音高（base64 float32，10 ms 一帧）、调、做过的改动、歌词、有哪几轨 */
 export interface EditData {
   supportsVersions?: boolean;
+  supportsVocalEdits?: boolean;
   voices: Array<{ id: string; name: string; index: boolean }>;
   voiceId: string; voiceName?: string; voiceMissing: boolean; defaultVoice?: string;
   focusRate: number; defaultRate: number;
@@ -58,7 +59,7 @@ export const api = {
   },
   editSpecUrl: (id: string, layer: string) => `${BASE}/edit-spec?id=${encodeURIComponent(id)}&layer=${layer}`,
   editAudioUrl: (id: string, name: Stem | 'accomp' | 'phrase', key: number, voiceFocus = false) => `${BASE}/edit-audio?id=${encodeURIComponent(id)}&name=${name}&key=${key}&focus=${voiceFocus ? 1 : 0}`,
-  editPhrase: (id: string, start: number, end: number, f0: string, key: number, voiceFocus: boolean, voiceId?: string, focusRate?: number) => post<{ start: number; end: number; renderSec: number }>('edit-phrase', { id, start, end, f0, key, voiceFocus, voiceId, focusRate }),
+  editPhrase: (id: string, start: number, end: number, f0: string, key: number, voiceFocus: boolean, voiceId?: string, focusRate?: number, ops?: import('../editor').EditOp[], vocalOnly = false) => post<{ start: number; end: number; renderSec: number }>('edit-phrase', { id, start, end, f0, key, voiceFocus, voiceId, focusRate, ops, vocalOnly }),
   editSave: (id: string, f0: string, key: number, ops: import('../editor').EditOp[], voiceFocus: boolean, voiceId?: string, focusRate?: number, newVersion = false) => post<{ songId?: string; sec: number; editedAt: number }>('edit-save', { id, f0, key, ops, voiceFocus, voiceId, focusRate, newVersion }),
   jobs: (after = 0) => get<{ jobs: Job[]; missing: string | null; commands: Array<{ id: number; type: 'play' | 'edited'; songId: string }> }>(`jobs?after=${after}`),
   cancel: (id: string) => post<{ ok: boolean }>('cancel', { id }),

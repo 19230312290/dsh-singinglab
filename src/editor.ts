@@ -10,6 +10,8 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import type { VocalEdit } from './vocalEdits';
+export type { VocalEdit } from './vocalEdits';
 
 const IDLE_MS = 5 * 60_000;
 const CALL_TIMEOUT_MS = 5 * 60_000;
@@ -111,6 +113,8 @@ export interface EditState {
 
 /** 一次改动：一段时间（10 ms 一帧）里的音高怎么处理 */
 export type EditOp =
+  | VocalEdit
+  | { kind: 'cues'; a: number; b: number; lines: Array<{ start: number; end: number; text: string }> }
   | { a: number; b: number; kind: 'shift'; semitones: number }
   | { a: number; b: number; kind: 'source'; source: 'raw' | 'plan' }
   /** 手画的音高线：从第 a 帧起每帧的音高（Hz，取整到 0.1）；只改原来有声音的帧 */
@@ -118,7 +122,7 @@ export type EditOp =
   /** 对准：这一段里每个音整体挪到最近的半音（颤音、滑音都留着） */
   | { a: number; b: number; kind: 'snap' }
   /** 像 Melodyne 的音高校正：每个音的中心往最近的半音挪 center（0–1），音里的起伏（颤音、漂移）压平 flatten（0–1） */
-  | { a: number; b: number; kind: 'tune'; center: number; flatten: number }
+  | { a: number; b: number; kind: 'tune'; center: number; flatten: number; drift?: number; scale?: number[] }
   /** 剪刀：在第 a 帧把音符剪成两个（b = a + 1）。不改音高，只改「哪些帧算一个音」 */
   | { a: number; b: number; kind: 'cut' }
   /** 合并：这一段里碰到的音符并成一个（拖、对准都当一个音） */

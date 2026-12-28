@@ -1,17 +1,15 @@
 {
   "name": "dsh-singinglab",
-  "version": "0.0.3-local.10",
-  "description": "A music player for DeepSeek Harness where 大肥鱼 sings: tell her a song, she learns it on your machine and plays it.",
+  "version": "0.0.3-local.11",
+  "description": "DeepSeek Harness 本地 RVC 翻唱插件，支持角色版本、逐句换唱、专业修音和同步 MV。",
   "type": "module",
   "license": "MIT",
   "author": "luckui",
-  "homepage": "https://github.com/luckui/dsh-singinglab#readme",
+  "contributors": ["NeimuyukiYo (https://github.com/19230312290)"],
+  "homepage": "https://github.com/19230312290/dsh-singinglab#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/luckui/dsh-singinglab.git"
-  },
-  "bugs": {
-    "url": "https://github.com/luckui/dsh-singinglab/issues"
+    "url": "git+https://github.com/19230312290/dsh-singinglab.git"
   },
   "exports": {
     ".": "./lib/index.js",
@@ -20,7 +18,7 @@
     "./package.json": "./package.json"
   },
   "main": "./lib/index.js",
-  "files": ["lib", "assets", "engine", "cordis.patch.yml", "README.md"],
+  "files": ["lib", "assets", "engine", "cordis.patch.yml", "README.md", "CHANGELOG.md", "docs", "!**/__pycache__/**", "!**/*.pyc"],
   "keywords": ["deepseek-harness", "dsh", "dsh-plugin", "music-player", "singing", "rvc"],
   "dsh": {
     "bundle": {
@@ -33,7 +31,8 @@
   "scripts": {
     "build": "node build.mjs",
     "check": "tsc -p tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "verify": "npm run check && npm test && npm run build && node scripts/check-package.mjs"
   },
   "devDependencies": {
     "@deepseek-ai/dsh-tools": "0.2.2-rc.5",

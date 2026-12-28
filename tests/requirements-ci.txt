@@ -1,0 +1,7 @@
+# CPU-only tests. Keep the audio dependencies aligned with engine/requirements.txt.
+numpy==2.4.6
+scipy==1.17.1
+librosa==0.11.0
+soundfile==0.14.0
+PyYAML==6.0.3
+pedalboard==0.9.26
