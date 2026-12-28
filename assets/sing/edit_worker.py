@@ -15,6 +15,7 @@
     save    {dir, cfg, f0, key}            整首重新转她的声音、重新混音，换掉 mix.mp3，song.json 记下新的调
 
 f0：10 ms 一帧的音高（Hz，0 = 不唱），没移调之前的；key 是整首升几个半音（RVC 再移）。用 base64 的 float32 传。
+phrase / save 可另传 vocalEdits，所有 a、b 都用全曲的绝对帧。phrase 的 vocalOnly 只试听渲染人声。
 """
 
 import base64
@@ -35,6 +36,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import prepare as P  # noqa: E402  SR、backing_shift、shift_backing、mix_song、mouth_of
 import voice_focus  # noqa: E402
+import phrase_voice  # noqa: E402
 
 SR16 = 16000
 HOP = 160            # 10 ms
@@ -218,24 +220,47 @@ def edit_config(cfg_path, override=None):
     return cfg
 
 
-def phrase(d: Path, cfg_path: str, start: float, end: float, f0: np.ndarray, key: int, focus=None, override=None) -> dict:
+def edited_vocal(cfg, edits, y, f0, key, a, b):
+    """试听与保存都使用相同的处理顺序，先渲染不同角色，再校准与修饰。"""
+    if not np.isfinite(a) or not np.isfinite(b) or b <= a:
+        raise ValueError("请选择有效的台词区间")
+    # 浮点误差不能令 3.4 秒变成第 339 帧。
+    first, last = int(np.floor(a * 100 + 1e-7)), int(np.ceil(b * 100 - 1e-7))
+
+    def synth(voice_cfg, lo, hi):
+        x, sr = render(voice_cfg, y[lo * HOP:hi * HOP], f0[lo:hi], key)
+        return to44(x, sr)
+
+    track = phrase_voice.render_track(cfg, edits, first, last, f0, synth)
+    origin = first * phrase_voice.HOP
+    return track[round(a * P.SR) - origin:round(b * P.SR) - origin]
+
+
+def phrase(d: Path, cfg_path: str, start: float, end: float, f0: np.ndarray, key: int, focus=None, override=None, vocal_edits=None, vocal_only=False) -> dict:
     cfg = voice_focus.options(edit_config(cfg_path, override), focus)
     y = dry16(d)
     dur = len(y) / SR16
     a, b = max(0.0, start - PAD), min(dur, end + PAD)
     t = time.time()
-    voc, sr = render(cfg, y[int(a * SR16):int(b * SR16)], f0[int(a * 100):int(b * 100)], key)
-    voc = to44(voc, sr)
+    if vocal_edits or vocal_only:
+        voc = edited_vocal(cfg, vocal_edits or [], y, f0, key, a, b)
+        acc = None if vocal_only else _get_acc(d, P.backing_shift(int(key)), cfg["voiceFocus"])[round(a * P.SR):round(b * P.SR)]
+        mix = phrase_voice.mix(voc, acc)
+        n = len(mix)
+    else:
+        # 保持已有工程的默认试听链路。
+        voc, sr = render(cfg, y[int(a * SR16):int(b * SR16)], f0[int(a * 100):int(b * 100)], key)
+        voc = to44(voc, sr)
+        active = voc[np.abs(voc) > 0.01]
+        if len(active):
+            voc = voc * (10 ** (VOICE_RMS_DB / 20) / max(float(np.sqrt(np.mean(active ** 2))), 1e-4))
+        acc = _get_acc(d, P.backing_shift(int(key)), cfg["voiceFocus"])[int(a * P.SR):int(b * P.SR)]
+        n = min(len(acc), len(voc))
+        mix = acc[:n] + voc[:n, None]
+        peak = float(np.abs(mix).max())
+        if peak > 0.95:
+            mix *= 0.95 / peak
     took = time.time() - t
-    active = voc[np.abs(voc) > 0.01]
-    if len(active):
-        voc = voc * (10 ** (VOICE_RMS_DB / 20) / max(float(np.sqrt(np.mean(active ** 2))), 1e-4))
-    acc = _get_acc(d, P.backing_shift(int(key)), cfg["voiceFocus"])[int(a * P.SR):int(b * P.SR)]
-    n = min(len(acc), len(voc))
-    mix = acc[:n] + voc[:n, None]
-    peak = float(np.abs(mix).max())
-    if peak > 0.95:
-        mix *= 0.95 / peak
     fade = min(n // 2, int(0.02 * P.SR))
     if not fade:
         raise RuntimeError("这段太短，请重新框选")
@@ -284,7 +309,7 @@ def publish_mix(target: Path, audio: Path, metadata: dict) -> None:
             raise
 
 
-def save(d: Path, cfg_path: str, f0: np.ndarray, key: int, focus=None, override=None) -> dict:
+def save(d: Path, cfg_path: str, f0: np.ndarray, key: int, focus=None, override=None, vocal_edits=None) -> dict:
     """整首重新转她的声音，和试听用的同一份伴奏（已经移好调、按学歌时的音量混好和声）混在一起。
     中间文件放本机临时目录：歌库常在 Windows 盘上（WSL 里读写很慢）"""
     recipe = edit_config(cfg_path, override)
@@ -298,7 +323,11 @@ def save(d: Path, cfg_path: str, f0: np.ndarray, key: int, focus=None, override=
     original = [stamp(p) for p in tracked]
     song = json.loads(song_file.read_text(encoding="utf-8-sig"))
     t = time.time()
-    voc, sr = render(cfg, dry16(d), f0, key)
+    y = dry16(d)
+    if vocal_edits:
+        voc, sr = edited_vocal(cfg, vocal_edits, y, f0, key, 0, len(y) / SR16), P.SR
+    else:
+        voc, sr = render(cfg, y, f0, key)
     if not len(voc) or not np.isfinite(voc).all() or np.max(np.abs(voc)) < 1e-5:
         raise RuntimeError("角色没有唱出有效声音，原版已保留")
     song["keyShift"] = int(key)
@@ -311,12 +340,18 @@ def save(d: Path, cfg_path: str, f0: np.ndarray, key: int, focus=None, override=
         metadata[Path(cfg_path)] = recipe
     with tempfile.TemporaryDirectory(prefix="singinglab-save-") as folder:
         work = Path(folder)
-        cover = work / "cover.wav"
-        sf.write(cover, voc, sr, subtype="FLOAT")
-        acc = work / "acc.wav"
-        sf.write(acc, _get_acc(d, P.backing_shift(int(key)), cfg["voiceFocus"]), P.SR, subtype="FLOAT")
+        backing = _get_acc(d, P.backing_shift(int(key)), cfg["voiceFocus"])
         tmp = work / "mix.mp3"
-        P.mix_song(cover, acc, None, tmp, premixed=True)
+        if vocal_edits:
+            # loudnorm 会把整句有意抬高/衰减的电平重新拉回。采用和逐句试听相同的短峰保护。
+            mixed = work / "mix.wav"
+            sf.write(mixed, phrase_voice.mix(voc, backing), P.SR, subtype="FLOAT")
+            P.run(["ffmpeg", "-v", "error", "-y", "-i", str(mixed), "-c:a", "libmp3lame", "-q:a", "2", str(tmp)])
+        else:
+            cover, acc = work / "cover.wav", work / "acc.wav"
+            sf.write(cover, voc, sr, subtype="FLOAT")
+            sf.write(acc, backing, P.SR, subtype="FLOAT")
+            P.mix_song(cover, acc, None, tmp, premixed=True)
         if not target.is_file() or mix_target(song_dir) != target or [stamp(p) for p in tracked] != original:
             raise RuntimeError("渲染时歌曲文件变了，请重新打开这首歌")
         publish_mix(target, tmp, metadata)
@@ -337,9 +372,9 @@ def handle(msg: dict) -> dict:
     if cmd == "accomp":
         return accomp(d, int(msg.get("key", 0)), msg.get("voiceFocus", False))
     if cmd == "phrase":
-        return phrase(d, msg["cfg"], float(msg["start"]), float(msg["end"]), f0_of(msg["f0"]), int(msg.get("key", 0)), msg.get("voiceFocus"), msg.get("override"))
+        return phrase(d, msg["cfg"], float(msg["start"]), float(msg["end"]), f0_of(msg["f0"]), int(msg.get("key", 0)), msg.get("voiceFocus"), msg.get("override"), msg.get("vocalEdits"), msg.get("vocalOnly") is True)
     if cmd == "save":
-        return save(d, msg["cfg"], f0_of(msg["f0"]), int(msg.get("key", 0)), msg.get("voiceFocus"), msg.get("override"))
+        return save(d, msg["cfg"], f0_of(msg["f0"]), int(msg.get("key", 0)), msg.get("voiceFocus"), msg.get("override"), msg.get("vocalEdits"))
     raise RuntimeError(f"不认识的命令 {cmd}")
 
 

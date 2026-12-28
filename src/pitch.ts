@@ -80,17 +80,60 @@ export function autoNotes(f: Float32Array): Note[] {
   return out;
 }
 
+/** 音阶按实际听到的调配置。存入操作的是原调音级，换整曲调号不致重算历史。 */
+export function scaleDegrees(root: number, mode: string, key: number) {
+  const degrees = mode === 'major' ? [0, 2, 4, 5, 7, 9, 11] : mode === 'minor' ? [0, 2, 3, 5, 7, 8, 10] : null;
+  return degrees?.map(i => ((i + root - key) % 12 + 12) % 12);
+}
+export function snapMidi(midi: number, scale?: number[]) {
+  if (!scale?.length) return Math.round(midi);
+  let best = Math.round(midi), d = Infinity;
+  for (const pc of scale) {
+    const m = pc + 12 * Math.round((midi - pc) / 12);
+    if (Math.abs(m - midi) < d || (Math.abs(m - midi) === d && m > best)) { best = m; d = Math.abs(m - midi); }
+  }
+  return best;
+}
+
+/** 用局部线性趋势分开缓慢的音高漂移与快速颤动。分开处理断开的有声岛，保留无声帧。 */
+function tuneIsland(f: Float32Array, a: number, b: number, center: number, target: number, drift: number, modulation: number) {
+  const n = b - a;
+  const x = Float64Array.from(f.subarray(a, b), midiOf);
+  // 约 300 ms 的加权线性回归，边界处重算斜率，避免滑音首尾偏向中间。
+  const slow = x.map((v, i) => {
+    if (n < 6) return center;
+    let w = 0, wx = 0, wy = 0, wxx = 0, wxy = 0;
+    for (let j = Math.max(0, i - 15); j <= Math.min(n - 1, i + 15); j++) {
+      const d = j - i, k = 1 - (d / 16) ** 2;
+      w += k; wx += k * d; wy += k * x[j]; wxx += k * d * d; wxy += k * d * x[j];
+    }
+    const det = w * wxx - wx * wx;
+    return det > 1e-8 ? (wy * wxx - wx * wxy) / det : v;
+  });
+  for (let i = 0; i < n; i++) f[a + i] = hzOf(target + (slow[i] - center) * (1 - drift) + (x[i] - slow[i]) * (1 - modulation));
+}
+
 /** 测到的 / 自动修过的 + 一条条改动 → 她要唱的音高 */
 export function compose(raw: Float32Array, plan: Float32Array | null, ops: EditOp[]): Float32Array {
   const f = Float32Array.from(plan ?? raw);
   for (let k = 0; k < ops.length; k++) {
     const op = ops[k];
-    if (op.kind === 'cut' || op.kind === 'join') continue;
+    if (op.kind === 'cut' || op.kind === 'join' || op.kind === 'vocal' || op.kind === 'cues') continue;
     const a = Math.max(0, op.a), b = Math.min(f.length, op.b);
     if (op.kind === 'snap' || op.kind === 'tune') {
       const center = op.kind === 'snap' ? 1 : op.center, flatten = op.kind === 'snap' ? 0 : op.flatten;
       for (const n of notesOf(f.subarray(a, b), marksOf(ops.slice(0, k)), a)) { // 按剪过、并过的音来对准
-        const target = n.midi + (Math.round(n.midi) - n.midi) * center;
+        const target = n.midi + (snapMidi(n.midi, op.kind === 'tune' ? op.scale : undefined) - n.midi) * center;
+        if (op.kind === 'tune' && op.drift !== undefined && op.drift !== flatten) {
+          let i = a + n.a;
+          while (i < a + n.b) {
+            if (!(f[i] > 0)) { i++; continue; }
+            const start = i;
+            while (i < a + n.b && f[i] > 0) i++;
+            tuneIsland(f, start, i, n.midi, target, op.drift, flatten);
+          }
+          continue;
+        }
         for (let i = a + n.a; i < a + n.b; i++) if (f[i] > 0) f[i] = hzOf(target + (midiOf(f[i]) - n.midi) * (1 - flatten));
       }
       continue;

@@ -1,6 +1,6 @@
 {
   "name": "dsh-singinglab",
-  "version": "0.0.3-local.10",
+  "version": "0.0.3-local.11",
   "description": "A music player for DeepSeek Harness where 大肥鱼 sings: tell her a song, she learns it on your machine and plays it.",
   "type": "module",
   "license": "MIT",
@@ -20,7 +20,7 @@
     "./package.json": "./package.json"
   },
   "main": "./lib/index.js",
-  "files": ["lib", "assets", "engine", "cordis.patch.yml", "README.md"],
+  "files": ["lib", "assets", "engine", "cordis.patch.yml", "README.md", "!**/__pycache__/**", "!**/*.pyc"],
   "keywords": ["deepseek-harness", "dsh", "dsh-plugin", "music-player", "singing", "rvc"],
   "dsh": {
     "bundle": {
