@@ -7,6 +7,7 @@ import { LearnConfirm } from './LearnConfirm';
 import { matchesSong } from '../search';
 import { api, type Hit, type SongSummary } from './api';
 import { getEngine } from './engine';
+import { WallSurface } from './Wallpapers';
 import { Icon } from './icons';
 
 type Sort = 'recent' | 'title';
@@ -92,6 +93,7 @@ export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroI
       {group ? <Versions group={group} source={source} currentId={currentId} playing={s.playing}
         onBack={back} onRoot={() => navigate()} onSource={src => navigate(group.key, src.key)} onPlay={play} onLearn={setPicking} /> : <>
       <section className="sl-hero" style={heroImage ? { backgroundImage: `url(${heroImage})` } : undefined}>
+        <WallSurface area="hero" />
         <div className="sl-hero-text">
           <div className="sl-hero-kicker"><Icon name="fish" size={16} /> 大肥鱼的唱片架</div>
           <div className="sl-hero-title">今天想听她唱什么？</div>

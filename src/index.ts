@@ -37,6 +37,8 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { registerWallpapers } from './wallpaper';
+import { registerWallPrefs } from './wallPrefs';
 import { Bili, guessTitle, parseVideoRef } from './bili';
 import { Covers } from './covers';
 import { EditWorker, b64, checkPitch, editDir, hasEdit, readEditState, readEditTracks, type EditOp } from './editor';
@@ -207,6 +209,8 @@ export function apply(ctx: HostContext): void {
     }), `dsh-singinglab ${path}`);
   const idOf = (request: Request) => new URL(request.url).searchParams.get('id');
 
+  registerWallpapers(route, fileURLToPath(new URL('./wall-scene.js', import.meta.url)));
+  registerWallPrefs(route, dataDir);
   const lyrics = registerLyricsImport(route, dataDir, library);
   route('/api/dsh-singinglab/library', ['GET'], async () => json({ ok: true, songs: await lyrics.list() }));
 
