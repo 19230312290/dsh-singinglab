@@ -3,8 +3,8 @@
  * 界面使用安全的歌曲 id，磁盘目录和成品 MP3 可以改名。
  */
 
-import { createHash } from 'node:crypto';
-import { readdir, readFile, lstat } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { readdir, readFile, lstat, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { parseVideoRef } from './bili';
 
@@ -98,6 +98,7 @@ const brief = (s: SongDetail): SongSummary => ({
 });
 
 const hash = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 20);
+const legacyId = /^local-[0-9a-f]{20}$/;
 
 /** 角色 ID 可能带中文、空格或与其他角色重名。目录和队列使用相同的稳定 ID。 */
 export function versionId(bvid: string, page: number, voiceId?: string): string {
@@ -152,7 +153,46 @@ interface Entry {
 export class Library {
   private byId = new Map<string, Entry>();
   private byDir = new Map<string, Entry>();
-  constructor(private dirs: string[]) {}
+  constructor(private dirs: string[], private readonly identities?: string) {}
+
+  // 旧本地歌曲的编号来自 song.json 的文件号。修音会原子替换这个文件，
+  // 所以首次原地保存前，把旧编号绑定到原目录。外部歌包不能自报该编号。
+  private async identityFile(dir: string) {
+    const st = await lstat(dir, { bigint: true });
+    if (!st.isDirectory()) throw new Error('歌曲目录已变化，请重新打开');
+    const key = hash([st.dev, st.ino || dir, st.birthtimeNs].join(':'));
+    return join(this.identities!, key + '.id');
+  }
+
+  private async pinnedId(dir: string) {
+    if (!this.identities) return;
+    const file = await this.identityFile(dir);
+    const info = await lstat(file).catch((err: NodeJS.ErrnoException) => {
+      if (err.code !== 'ENOENT') throw err;
+    });
+    if (!info) return;
+    if (!info.isFile() || info.size !== 26) throw new Error('歌曲编号记录异常');
+    const id = await readFile(file, 'utf8');
+    if (!legacyId.test(id)) throw new Error('歌曲编号记录异常');
+    return id;
+  }
+
+  async rememberLocalId(id: string, dir: string) {
+    if (!this.identities || !legacyId.test(id) || validId(basename(dir))) return;
+    const current = await this.locate(id);
+    if (!current || current.dir !== dir || current.song.bvid) throw new Error('歌曲位置已变化，请重新打开');
+    await mkdir(this.identities, { recursive: true });
+    if (!(await lstat(this.identities)).isDirectory()) throw new Error('歌曲编号目录不可用');
+    const old = await this.pinnedId(dir);
+    if (old === id) return;
+    if (old) throw new Error('歌曲编号已变化，请重新打开');
+    const file = await this.identityFile(dir);
+    const tmp = file + '.' + randomUUID() + '.tmp';
+    try {
+      await writeFile(tmp, id, { flag: 'wx', flush: true });
+      await rename(tmp, file);
+    } finally { await rm(tmp, { force: true }).catch(() => {}); }
+  }
 
   setDirs(dirs: string[]): void {
     this.dirs = dirs;
@@ -176,7 +216,7 @@ export class Library {
       const id = ref ? storedSongId(ref.bvid, songPage(name, ref.bvid, ref.page), data)
         : typeof data.localOrigin === 'string' && validId(data.localOrigin) && typeof data.voiceId === 'string' &&
             data.versionId === localVersionId(data.localOrigin, data.voiceId) ? String(data.versionId)
-        : validId(name) ? name : 'local-' + hash(String(st.ino || dir));
+        : (await this.pinnedId(dir).catch(() => undefined)) ?? (validId(name) ? name : 'local-' + hash(String(st.ino || dir)));
       const song = summarize(id, { ...data, ...await voiceInfo(dir, data) }, st.mtimeMs);
       song.alias = [name, basename(audio).slice(0, -4)].filter((s) => s !== id && s.toLowerCase() !== 'mix').join(' ');
       return { dir, audio, stamp, song };

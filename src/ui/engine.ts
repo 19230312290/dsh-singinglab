@@ -4,11 +4,16 @@
  */
 
 import { api, type Job, type SongDetail, type SongSummary } from './api';
+import { catalog, emptyCollections, type Collections } from '../collections';
 
 export type Repeat = 'off' | 'all' | 'one';
 
 export interface PlayerState {
   songs: SongSummary[];
+  collections: Collections;
+  collectionWarning?: string;
+  collectionLocked?: boolean;
+  savingCollections?: boolean;
   queue: string[];
   index: number;
   current: SongDetail | null;
@@ -67,7 +72,11 @@ class Engine {
   private audioUrl?: string;
   private pendingTime: number | null = null;
   private playOnLoad = false;
+  private librarySeq = 0;
+  private originalQueue: string[] = [];
+  private scopedQueue = false;
   state: PlayerState = {
+    collections: emptyCollections(),
     songs: [], queue: [], index: -1, current: null, loading: false, playing: false,
     duration: 0, volume: readVolume(), shuffle: false, repeat: 'all', error: null,
     jobs: [], learnMissing: null, toast: null, studioAsk: 0, editing: null, edited: null, panelOpen: false,
@@ -139,6 +148,12 @@ class Engine {
 
   /** 学会了：没在放歌就直接放；正在放就排到下一首，提示一下 */
   private playLearned(id: string, title: string): void {
+    if (this.scopedQueue) {
+      if (!this.originalQueue.includes(id)) this.notify('学会了《' + title + '》，点这里就能听', id);
+      else if (!this.state.playing) this.jump(id);
+      else this.playNext(id);
+      return;
+    }
     if (!this.state.playing) {
       void this.playSong(id);
       this.notify(`学会了《${title}》，唱给你听`);
@@ -150,10 +165,16 @@ class Engine {
 
   /** 插到当前这首后面 */
   playNext(id: string): void {
-    const queue = this.state.queue.filter((x) => x !== id);
-    const at = Math.max(0, queue.indexOf(this.state.queue[this.state.index]));
-    queue.splice(at + 1, 0, id);
-    this.set({ queue, index: at });
+    const current = this.state.queue[this.state.index];
+    if (current === id) return;
+    const insert = (order: string[]) => {
+      const result = order.filter(x => x !== id);
+      result.splice(result.indexOf(current) + 1, 0, id);
+      return result;
+    };
+    this.originalQueue = insert(this.originalQueue);
+    const queue = insert(this.state.queue);
+    this.set({ queue, index: Math.max(0, queue.indexOf(current)) });
   }
 
   async learn(req: Parameters<typeof api.learn>[0]): Promise<boolean> {
@@ -212,12 +233,33 @@ class Engine {
   }
 
   async refresh(): Promise<void> {
+    const seq = ++this.librarySeq;
+    const before = this.state.collections;
     try {
-      const songs = await api.library();
-      this.set({ songs, error: null });
+      const { songs, collections, collectionWarning, collectionLocked } = await api.library();
+      if (seq !== this.librarySeq) return;
+      // 切回窗口时的旧请求可能比保存结果更晚返回。
+      const latest = this.state.collections;
+      const saved = latest !== before && latest.revision > (collections?.revision ?? 0) ? latest : collections ?? emptyCollections();
+      this.set({ songs, collections: catalog(songs, saved).data, collectionWarning, collectionLocked, error: null });
     } catch (err) {
+      if (seq !== this.librarySeq) return;
       this.set({ error: `歌库读不出来：${(err as Error).message}` });
     }
+  }
+
+  async organize(edit: (draft: Collections) => void, revision = this.state.collections.revision): Promise<void> {
+    if (this.state.collectionLocked) throw new Error(this.state.collectionWarning);
+    if (this.state.savingCollections) throw new Error('上次整理正在保存，请稍后再试');
+    if (this.state.collections.revision !== revision) throw new Error('内容已更新，请重新打开后再试');
+    const draft = structuredClone(this.state.collections);
+    edit(draft);
+    this.set({ savingCollections: true });
+    try {
+      const saved = await api.saveCollections(draft);
+      if (this.state.collections.revision <= saved.revision)
+        this.set({ collections: catalog(this.state.songs, saved).data, collectionWarning: undefined });
+    } finally { this.set({ savingCollections: false }); }
   }
 
   /** 只更新歌词。切歌后迟到的响应不能替换正在播放的歌。 */
@@ -280,10 +322,24 @@ class Engine {
 
   /** 从某首开始放；queue 不给就用整个歌库当前的顺序 */
   async playSong(id: string, queue?: string[]): Promise<void> {
-    const order = queue ?? this.state.songs.map((s) => s.id);
-    const q = this.state.shuffle ? shuffled(order, id) : order;
-    this.set({ queue: q, index: Math.max(0, q.indexOf(id)) });
+    // 显式给出的队列也可能来自修音页换版本，不能在切换随机播放时丢掉范围。
+    this.startQueue(id, queue, !!queue);
     await this.load(id, true);
+  }
+
+  /** 从当前分类重新建队。点中正在听的版本时保留音频和播放位置。 */
+  playCollection(id: string, queue: string[], shuffle: boolean, scoped: boolean) {
+    this.startQueue(id, queue, scoped, shuffle);
+    if (this.state.current?.id !== id) void this.load(id, true);
+    else if (!this.state.playing && !this.state.loading) this.toggle();
+  }
+
+  private startQueue(id: string, queue?: string[], scoped = false, shuffle = this.state.shuffle) {
+    const order = queue ?? this.state.songs.map((s) => s.id);
+    this.originalQueue = order.includes(id) ? [...order] : [id, ...order];
+    this.scopedQueue = scoped;
+    const q = shuffle ? shuffled(this.originalQueue, id) : [...this.originalQueue];
+    this.set({ shuffle, queue: q, index: q.indexOf(id) });
   }
 
   private async load(id: string, autoplay: boolean, resumeAt?: number): Promise<void> {
@@ -388,7 +444,7 @@ class Engine {
   toggleShuffle(): void {
     const shuffle = !this.state.shuffle;
     const cur = this.state.queue[this.state.index];
-    const base = this.state.songs.map((s) => s.id);
+    const base = this.originalQueue;
     const queue = cur ? (shuffle ? shuffled(base, cur) : base) : this.state.queue;
     this.set({ shuffle, queue, index: cur ? queue.indexOf(cur) : this.state.index });
   }

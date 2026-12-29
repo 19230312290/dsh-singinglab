@@ -48,6 +48,7 @@ import { pushCommand, runtime, setStarted } from './runtime';
 import { compose } from './pitch';
 import { Library, validId } from './library';
 import { registerLyricsImport } from './lyricsImport';
+import { collectionStore } from './collectionStore';
 import { saveAsVersion } from './editVersion';
 import { checkEditOps, checkVoiceId, EditInputError, resolveVocalEdits } from './vocalEdits';
 
@@ -147,7 +148,7 @@ async function serveFile(request: Request, file: string, type: string, cache = '
 
 export function apply(ctx: HostContext): void {
   let settings: Settings = { ...DEFAULTS };
-  const library = new Library(libraryDirs(settings));
+  const library = new Library(libraryDirs(settings), join(dataDir, 'local-identities'));
   const covers = new Covers(join(dataDir, 'covers'));
   const bili = new Bili();
   let learner: Learner | null = null;
@@ -208,7 +209,22 @@ export function apply(ctx: HostContext): void {
   const idOf = (request: Request) => new URL(request.url).searchParams.get('id');
 
   const lyrics = registerLyricsImport(route, dataDir, library);
-  route('/api/dsh-singinglab/library', ['GET'], async () => json({ ok: true, songs: await lyrics.list() }));
+  const collections = collectionStore(dataDir);
+  route('/api/dsh-singinglab/library', ['GET'], async () => {
+    const [songs, snapshot] = await Promise.all([lyrics.list(), collections.load()]);
+    return json({ ok: true, songs, ...snapshot });
+  });
+  route('/api/dsh-singinglab/collections', ['POST'], async request => {
+    if (request.headers.get('sec-fetch-site') === 'cross-site' ||
+      !/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type') ?? ''))
+      return json({ ok: false, error: '请在歌库页面保存整理记录' }, 403);
+    const body = await request.json().catch(() => null);
+    try {
+      return json({ ok: true, collections: await collections.save(body?.collections) });
+    } catch (err) {
+      return json({ ok: false, error: (err as Error).message }, 400);
+    }
+  });
 
   route('/api/dsh-singinglab/song', ['GET'], async (request) => {
     const id = idOf(request);
@@ -296,6 +312,7 @@ export function apply(ctx: HostContext): void {
       const { raw, plan, state } = await readEditTracks(dir);
       const k = Math.max(-24, Math.min(24, Math.round(key)));
       const { vocalEdits } = await editVoices({ focusRate: rt.focusRate }, rt.managed, ops, (plan ?? raw).length);
+      await library.rememberLocalId(id, dir);
       const out = await worker.call(rt, { cmd: 'saveEdit', dir: edit, cfg: rt.cfg, f0: b64(checkPitch(compose(raw, plan, ops))),
         editState: { ...state, key: k, ops }, vocalEdits });
       pushCommand({ type: 'edited', songId: id });
@@ -398,6 +415,7 @@ export function apply(ctx: HostContext): void {
         id => learner!.jobs.some(j => j.id === id && (j.state === 'queued' || j.state === 'running')), render);
       return json({ ok: true, songId: saved.id, ...saved.result });
     }
+    await library.rememberLocalId(song.id, dir);
     return json({ ok: true, songId: song.id, ...await render(dir) });
   });
 

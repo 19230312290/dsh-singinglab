@@ -112,3 +112,76 @@ it('shows the global pause dock while the singing panel is closed, and hides it 
   expect(dockSong(e.state)?.id).toBe('A');
   URL.revokeObjectURL(audio.src);
 });
+
+it('keeps the folder order and audio position through random play and direct re-selection', async () => {
+  const { e, audio } = await setup();
+  e.state.songs = ['A', 'B', 'C', 'outside'].map(id => ({ id } as typeof e.state.songs[number]));
+  await e.playSong('A', ['A', 'C', 'B']);
+  audio.ready();
+  e.seek(72);
+  const src = audio.src;
+  e.playCollection('A', ['A', 'B', 'C'], false, true);
+  expect([audio.src, e.time, audio.paused]).toEqual([src, 72, false]);
+  for (let i = 0; i < 10; i++) {
+    e.toggleShuffle();
+    expect(e.state.queue[0]).toBe('A');
+    expect([...e.state.queue].sort()).toEqual(['A', 'B', 'C']);
+    e.toggleShuffle();
+    expect(e.state.queue).toEqual(['A', 'B', 'C']);
+  }
+  expect([audio.src, e.time, audio.paused]).toEqual([src, 72, false]);
+  e.step(1);
+  await vi.waitFor(() => expect(e.state.current?.id).toBe('B'));
+  e.toggleShuffle();
+  e.toggleShuffle();
+  expect(e.state.index).toBe(1);
+  URL.revokeObjectURL(audio.src);
+});
+
+it('returns to the original folder order after switching voices in a shuffled editor queue', async () => {
+  const { e, audio } = await setup();
+  const { openEditorVersion } = await import('../src/ui/Editor');
+  await e.playSong('B', ['A', 'B', 'C']);
+  audio.ready(); e.seek(33); e.toggleShuffle();
+  expect(e.state.queue[0]).toBe('B');
+  e.openEditor('B');
+  openEditorVersion('B', 'D');
+  await vi.waitFor(() => expect(e.state.current?.id).toBe('D'));
+  audio.ready();
+  expect([e.time, audio.paused]).toEqual([33, true]);
+  openEditorVersion('D', 'B');
+  await vi.waitFor(() => expect(e.state.current?.id).toBe('B'));
+  e.toggleShuffle();
+  expect(e.state.queue).toEqual(['A', 'B', 'D', 'C']);
+  expect(e.state.index).toBe(1);
+  URL.revokeObjectURL(audio.src);
+});
+
+it('does not replace the current track or queue on save, stale refresh, or save failure', async () => {
+  const { e, audio } = await setup();
+  await e.playSong('A', ['A', 'B']);
+  audio.ready(); e.seek(33);
+  const src = audio.src;
+  const { api } = await import('../src/ui/api');
+  const { emptyCollections, toggleLike } = await import('../src/collections');
+  const songs = ['A', 'B'].map(id => ({ id, title: id } as typeof e.state.songs[number]));
+  vi.spyOn(api, 'library').mockResolvedValue({ songs });
+  await e.refresh();
+  const stale = Promise.withResolvers<{ songs: typeof songs; collections: ReturnType<typeof emptyCollections> }>();
+  vi.mocked(api.library).mockReturnValueOnce(stale.promise);
+  const refresh = e.refresh();
+  vi.spyOn(api, 'saveCollections').mockImplementation(async d => ({ ...d, revision: d.revision + 1 }));
+  const first = e.organize(d => toggleLike(d, 'g:local:A', 123));
+  await expect(e.organize(d => toggleLike(d, 'g:local:B'))).rejects.toThrow(/正在保存/);
+  await first;
+  stale.resolve({ songs, collections: emptyCollections() });
+  await refresh;
+  expect(e.state.collections.likes).toEqual({ 'g:local:A': 123 });
+  vi.mocked(api.saveCollections).mockRejectedValueOnce(new Error('磁盘不可用'));
+  await expect(e.organize(d => toggleLike(d, 'g:local:A'))).rejects.toThrow('磁盘不可用');
+  expect(e.state.collections.likes).toEqual({ 'g:local:A': 123 });
+  expect(e.state.savingCollections).toBe(false);
+  expect([audio.src, e.time, audio.paused]).toEqual([src, 33, false]);
+  expect(e.state.queue).toEqual(['A', 'B']);
+  URL.revokeObjectURL(audio.src);
+});

@@ -7,7 +7,7 @@
 import React, { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { api } from './api';
 import { getEngine } from './engine';
-import { matchesSong } from '../search';
+import { matchesVersion, namedSong } from '../collections';
 import { Icon } from './icons';
 import { Progress } from './Progress';
 import { Backdrop } from './Backdrop';
@@ -22,7 +22,7 @@ interface Props { active: boolean; spec: SceneSpec | null; onBack: () => void; t
 export function NowPlaying({ active, spec, onBack, theme, onTheme }: Props) {
   const engine = getEngine();
   const state = useSyncExternalStore(engine.subscribe, engine.getState);
-  const song = state.current;
+  const song = useMemo(() => state.current && namedSong(state.current, state.collections), [state.current, state.collections]);
   const id = song?.id ?? state.queue[state.index] ?? null;
   const [listOpen, setListOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -169,10 +169,10 @@ function Playlist({ open, side, onClose }: { open: boolean; side: 'left' | 'righ
   const listRef = useRef<HTMLDivElement>(null);
   const byId = useMemo(() => new Map(s.songs.map((x) => [x.id, x])), [s.songs]);
   const rows = useMemo(() => {
-    if (q) return s.songs.filter((x) => matchesSong(x, q));
-    const ids = s.queue.length ? s.queue : s.songs.map((x) => x.id);
-    return ids.map((id) => byId.get(id)).filter((x): x is NonNullable<typeof x> => !!x);
-  }, [q, s.queue, s.songs, byId]);
+    const list = q ? s.songs.filter(x => matchesVersion(x, s.collections, q))
+      : s.queue.length ? s.queue.map(id => byId.get(id)).filter((x): x is NonNullable<typeof x> => !!x) : s.songs;
+    return list.map(song => namedSong(song, s.collections));
+  }, [q, s.queue, s.songs, byId, s.collections]);
   const currentId = s.current?.id ?? s.queue[s.index];
 
   // 打开时把正在放的那首滚到视线里

@@ -1,42 +1,35 @@
 /** 歌库：搜索、排序、封面网格；底下一条迷你播放条，点它回到正在播放。 */
 
 import React, { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { groupSongs, sourceKey } from '../songGroups';
-import { Album, Versions } from './Versions';
+import { sourceKey } from '../songGroups';
+import { catalog, matchesVersion, namedSong, visibleAlbums } from '../collections';
+import { AlbumGrid, ArrangeBar, FolderPicker, SortPicker, useOrganizer } from './Collections';
+import { Versions } from './Versions';
 import { LearnConfirm } from './LearnConfirm';
-import { matchesSong } from '../search';
 import { api, type Hit, type SongSummary } from './api';
 import { getEngine } from './engine';
 import { Icon } from './icons';
-
-type Sort = 'recent' | 'title';
-
-const collator = new Intl.Collator('zh-Hans-CN', { sensitivity: 'base', numeric: true });
 
 export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroImage: string | null }) {
   const engine = getEngine();
   const s = useSyncExternalStore(engine.subscribe, engine.getState);
   const [query, setQuery] = useState('');
-  const [sort, setSort] = useState<Sort>('recent');
+  const tools = useOrganizer(s);
+  const { data, folder } = tools;
   const q = useDeferredValue(query.trim().toLowerCase());
-
-  const groups = useMemo(() => groupSongs(s.songs), [s.songs]);
-  const shown = useMemo(() => {
-    const list = groups.filter(group => !q || group.versions.some(song => matchesSong(song, q)));
-    if (sort === 'title') list.sort((a, b) => collator.compare(a.title, b.title));
-    return list;
-  }, [groups, q, sort]);
-  const playlist = shown.flatMap(group => group.versions.filter(song => !q || matchesSong(song, q)));
-  const [path, setPath] = useState<{ title: string; source?: string }>();
-  const group = path && groups.find(g => g.key === path.title);
+  const groups = useMemo(() => catalog(s.songs, data).groups, [s.songs, data]);
+  const { shown, sections } = useMemo(() => visibleAlbums(groups, data, q), [groups, data, q]);
+  const playlist = useMemo(() => shown.flatMap(group => group.versions.filter(song => !q || matchesVersion(song, data, q))), [shown, data, q]);
+  const [path, setPath] = useState<{ album: string; source?: string }>();
+  const group = path && groups.find(g => g.key === path.album);
   const source = group?.sources.find(src => src.key === path?.source);
   const scroll = useRef<HTMLDivElement>(null);
   const positions = useRef([0, 0]);
-  const navigate = (title?: string, key?: string) => {
+  const navigate = (album?: string, key?: string) => {
     const depth = source ? 2 : group ? 1 : 0;
-    const next = key ? 2 : title ? 1 : 0;
+    const next = key ? 2 : album ? 1 : 0;
     if (next > depth) positions.current[depth] = scroll.current?.scrollTop ?? 0;
-    setPath(title ? { title, source: key } : undefined);
+    setPath(album ? { album, source: key } : undefined);
     requestAnimationFrame(() => { if (scroll.current) scroll.current.scrollTop = next < depth ? positions.current[next] : 0; });
   };
 
@@ -49,7 +42,7 @@ export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroI
     if (!picking && !group) return;
     const handle = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || scroll.current?.closest('[inert]') ||
-        document.querySelector('.sl-editor, .sl-studio, .sl-lyric-dialog, .sl-display-dialog')) return;
+        document.querySelector('.sl-editor, .sl-studio, .sl-lyric-dialog, .sl-display-dialog, .sl-collection-dialog')) return;
       if (picking) setPicking(null);
       else back();
     };
@@ -76,59 +69,57 @@ export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroI
       if (request.current === seq) setBili({ q: t, hits: [], error: (err as Error).message });
     }
   };
-  const play = (song: SongSummary) => {
-    if (song.id === currentId) {
-      onOpenNow();
-      if (!s.playing) engine.toggle();
-      return;
-    }
-    void engine.playSong(song.id, (source?.versions ?? playlist).map(x => x.id));
+  const play = (song: SongSummary, shuffle = s.shuffle) => {
+    const order = source?.versions ?? playlist;
+    engine.playCollection(song.id, order.map(x => x.id), shuffle, !!source || folder.id !== 'all' || !!q);
     onOpenNow();
   };
+  const resume = !!s.current && folder.id === 'all' && !q && folder.sort === 'recent' && !folder.monthly;
 
   return (
     <div className="sl-library">
       <div className="sl-lib-scroll" ref={scroll}>
       {group ? <Versions group={group} source={source} currentId={currentId} playing={s.playing}
-        onBack={back} onRoot={() => navigate()} onSource={src => navigate(group.key, src.key)} onPlay={play} onLearn={setPicking} /> : <>
+        onBack={back} onRoot={() => navigate()} onSource={src => navigate(group.key, src.key)} onPlay={play} onLearn={setPicking}
+        versions={data.versions} collectionName={folder.name}
+        renameDisabled={tools.disabled} onRename={song => tools.show({ kind: 'version', id: 'v:' + song.id, original: song.voice || song.voiceId || '未标注角色' })} /> : <>
       <section className="sl-hero" style={heroImage ? { backgroundImage: `url(${heroImage})` } : undefined}>
         <div className="sl-hero-text">
           <div className="sl-hero-kicker"><Icon name="fish" size={16} /> 大肥鱼的唱片架</div>
           <div className="sl-hero-title">今天想听她唱什么？</div>
           <div className="sl-hero-sub">{groups.length} 首歌 · {s.songs.length} 个演唱版本</div>
           <div className="sl-hero-actions">
-            <button className="sl-btn sl-btn-primary" onClick={() => { if (s.current) { if (!s.playing) engine.toggle(); onOpenNow(); } else if (playlist[0]) play(playlist[0]); }}>
-              <Icon name="play" size={18} /> {s.current ? '继续播放' : '开始播放'}
-            </button>
-            <button className="sl-btn" onClick={() => {
-              const pick = playlist[Math.floor(Math.random() * playlist.length)];
-              if (!pick) return;
-              if (!s.shuffle) engine.toggleShuffle();
-              void engine.playSong(pick.id, playlist.map((x) => x.id));
-              onOpenNow();
+            <button className="sl-btn sl-btn-primary" disabled={!resume && !playlist.length} onClick={() => {
+              if (resume) { if (!s.playing) engine.toggle(); onOpenNow(); }
+              else if (playlist[0]) play(playlist[0], false);
             }}>
-              <Icon name="shuffle" size={18} /> 随机播放
+              <Icon name="play" size={18} /> {resume ? '继续播放' : folder.id === 'all' ? '开始播放' : '顺序播放'}
+            </button>
+            <button className="sl-btn" aria-label="随机播放" title="随机播放" disabled={!playlist.length} onClick={() => {
+              const pick = playlist[Math.floor(Math.random() * playlist.length)];
+              if (pick) play(pick, true);
+            }}>
+              <Icon name="shuffle" size={18} /><span>随机播放</span>
             </button>
           </div>
         </div>
       </section>
       <header className="sl-lib-head" ref={header}>
-        <div className="sl-lib-title">全部歌曲</div>
+        <FolderPicker tools={tools} reset={() => { setQuery(''); setTab('mine'); }} />
         <div className="sl-lib-tools">
           <button className="sl-btn sl-studio-btn" onClick={() => engine.openStudio()} title="学歌设置：环境、她的声音、配方">
             <Icon name="gear" size={16} /> 学歌设置{s.learnMissing ? <span className="sl-badge" /> : null}
           </button>
           <label className="sl-search">
             <Icon name="search" size={18} />
-            <input value={query} onChange={(e) => { setQuery(e.target.value); setTab('mine'); }} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) void searchBili(); }} placeholder="找歌，回车去 B 站找" />
+            <input value={query} onChange={(e) => { setQuery(e.target.value); setTab('mine'); tools.select(null); }} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) void searchBili(); }} placeholder="找歌，回车去 B 站找" />
           </label>
-          <div className="sl-seg" role="tablist">
-            <button className={sort === 'recent' ? 'is-on' : ''} onClick={() => setSort('recent')}>最近学会</button>
-            <button className={sort === 'title' ? 'is-on' : ''} onClick={() => setSort('title')}>按歌名</button>
-          </div>
+          <SortPicker tools={tools} />
         </div>
       </header>
 
+      {(tools.error || s.collectionWarning) && <div className="sl-version-note" role="alert">{tools.error || s.collectionWarning}
+        <button className="sl-folder-retry" onClick={() => void engine.refresh()}>刷新</button></div>}
       {s.error && !s.songs.length ? <div className="sl-empty">{s.error}</div> : null}
       {!s.error && !s.songs.length ? <div className="sl-empty">歌库还是空的</div> : null}
       {q ? (
@@ -143,23 +134,23 @@ export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroI
         if (target) navigate(target.key, src);
       }} /> : (
         <>
+          <ArrangeBar tools={tools} albums={shown} filtering={!!query.trim() || !!q} />
+          {!q && !shown.length && !!s.songs.length && <div className="sl-empty">{folder.id === 'liked'
+            ? '在歌曲卡片上点亮爱心，就能在这里找到它。' : '回到全部歌曲，点卡片上的 ··· 把歌加入这个文件夹。'}</div>}
           {q && !shown.length ? (
             <div className="sl-bili-bar">
-              <span>她还不会唱「{query.trim()}」</span>
+              <span>当前分类没找到「{query.trim()}」</span>
               <button className="sl-btn sl-btn-primary" onClick={() => void searchBili()}><Icon name="search" size={16} /> 去 B 站找来让她学</button>
             </div>
           ) : null}
-          <div className="sl-grid">
-            {shown.map(item => (
-              <Album key={item.key} group={item} active={item.versions.some(x => x.id === currentId)} onOpen={() => navigate(item.key)} />
-            ))}
-          </div>
+          <AlbumGrid tools={tools} sections={sections} currentId={currentId} filtering={!!query.trim() || !!q} onOpen={id => navigate(id)} />
         </>
       )}
       </>}
       <div className="sl-lib-pad" />
       </div>
       <MiniBar onOpen={onOpenNow} />
+      {tools.overlay}
       {picking ? <LearnConfirm hit={picking} onClose={() => setPicking(null)} /> : null}
     </div>
   );
@@ -212,12 +203,13 @@ function MiniBar({ onOpen }: { onOpen: () => void }) {
   const engine = getEngine();
   const s = useSyncExternalStore(engine.subscribe, engine.getState);
   if (!s.current) return null;
+  const song = namedSong(s.current, s.collections);
   return (
     <div className="sl-mini" onClick={onOpen}>
       <img className="sl-mini-cover" src={api.coverUrl(s.current.id)} alt="" />
       <div className="sl-mini-text">
-        <div className="sl-mini-title">{s.current.title}</div>
-        <div className="sl-mini-sub">{[s.current.voice, s.current.who || s.current.artist].filter(Boolean).join(' · ')}</div>
+        <div className="sl-mini-title">{song.title}</div>
+        <div className="sl-mini-sub">{[song.voice, song.who || song.artist].filter(Boolean).join(' · ')}</div>
       </div>
       <button className="sl-ctl" onClick={(e) => { e.stopPropagation(); engine.step(-1); }} title="上一首"><Icon name="prev" /></button>
       <button className="sl-ctl sl-play sl-play-sm" onClick={(e) => { e.stopPropagation(); engine.toggle(); }} title={s.playing ? '暂停' : '播放'}>

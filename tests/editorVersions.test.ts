@@ -39,18 +39,19 @@ it('never falls back to the default model or part for ambiguous legacy copies', 
 
 it('switches player and editor together without duplicating a queued take or stealing a later edit', () => {
   const state = { editing: first.id, current: first, queue: ['before', first.id, 'after'], index: 1 };
-  const mock = { state, time: 31.5, playSong: vi.fn(), seek: vi.fn(), openEditor: vi.fn() };
+  const mock = { state, time: 31.5, jump: vi.fn(), playNext: vi.fn(), seek: vi.fn(), openEditor: vi.fn() };
   vi.spyOn(engine, 'getEngine').mockReturnValue(mock as unknown as engine.Engine);
   openEditorVersion(first.id, second.id);
-  expect(mock.playSong).toHaveBeenCalledWith(second.id, ['before', first.id, second.id, 'after']);
+  expect(mock.playNext).toHaveBeenCalledWith(second.id);
+  expect(mock.jump).toHaveBeenCalledWith(second.id);
   expect(mock.seek).toHaveBeenCalledWith(31.5);
   expect(mock.openEditor).toHaveBeenCalledWith(second.id);
-  expect(mock.openEditor.mock.invocationCallOrder[0]).toBeGreaterThan(mock.playSong.mock.invocationCallOrder[0]);
+  expect(mock.openEditor.mock.invocationCallOrder[0]).toBeGreaterThan(mock.jump.mock.invocationCallOrder[0]);
   state.queue.push(second.id);
   openEditorVersion(first.id, second.id);
-  expect(mock.playSong).toHaveBeenLastCalledWith(second.id, state.queue);
+  expect(mock.playNext).toHaveBeenCalledTimes(1);
   state.editing = 'different-version';
   openEditorVersion(first.id, second.id);
   expect(mock.openEditor).toHaveBeenCalledTimes(2);
-  expect(mock.playSong).toHaveBeenCalledTimes(2);
+  expect(mock.jump).toHaveBeenCalledTimes(2);
 });
