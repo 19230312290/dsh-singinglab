@@ -26,6 +26,7 @@ import sys
 import tempfile
 import time
 import traceback
+from contextlib import suppress
 from pathlib import Path
 
 import librosa
@@ -291,8 +292,9 @@ def mix_target(song_dir: Path) -> Path:
 
 def publish_mix(target: Path, audio: Path, metadata: dict) -> None:
     """最后替换 MP3。写入失败时一起撤回歌曲资料、角色配方和修音记录。"""
-    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".singinglab-save-") as folder:
-        stage = Path(folder)
+    stage = Path(tempfile.mkdtemp(dir=target.parent, prefix=".singinglab-save-"))
+    keep = []
+    try:
         shutil.copyfile(audio, stage / "mix.mp3")
         created = set()
         for dest, data in metadata.items():
@@ -307,13 +309,39 @@ def publish_mix(target: Path, audio: Path, metadata: dict) -> None:
                 (stage / dest.name).replace(dest)
                 changed.append(dest)
             (stage / "mix.mp3").replace(target)
-        except OSError:
+        except OSError as failure:
+            leftover = []
             for dest in reversed(changed):
-                if dest in created:
-                    dest.unlink()  # 本次首次写入，原本没有修音记录
-                else:
-                    (stage / ("old-" + dest.name)).replace(dest)
+                backup = stage / ("old-" + dest.name)
+                try:
+                    if dest in created:
+                        dest.unlink(missing_ok=True)
+                    else:
+                        backup.replace(dest)
+                except OSError:
+                    # 某份资料仍被占用时，继续恢复其余文件，留下没能放回去的原件。
+                    if dest in created:
+                        leftover.append(str(dest.relative_to(target.parent)))
+                    else:
+                        keep.append(backup)
+            if keep or leftover:
+                message = "保存失败，部分资料未恢复。请先解除文件占用。"
+                if keep:
+                    names = "、".join(p.name for p in keep)
+                    message += f"原地保存时，请到歌曲文件夹下的 {stage.name} 查找备份 {names}。"
+                if leftover:
+                    message += f"请移走本次新增的 {'、'.join(leftover)}。"
+                raise RuntimeError(message + "另存角色时请继续使用原版。") from failure
             raise
+    finally:
+        if keep:
+            # 只留下待恢复的原件。不要把未提交的音频误当作可用备份。
+            with suppress(OSError):
+                for path in stage.iterdir():
+                    if path not in keep:
+                        path.unlink()
+        else:
+            shutil.rmtree(stage, ignore_errors=True)
 
 
 def save(d: Path, cfg_path: str, f0: np.ndarray, key: int, focus=None, override=None, vocal_edits=None,

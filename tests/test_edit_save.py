@@ -73,6 +73,52 @@ class EditSaveTest(unittest.TestCase):
     def test_busy_audio_restores_edit_record(self):
         self.assert_busy_preserves_files(self.audio)
 
+    def test_busy_rollback_preserves_backups_and_restores_other_files(self):
+        original = self.snapshot()
+        replace = Path.replace
+
+        def locked(src, dest):
+            if dest == self.audio or src.name in ("old-edit.json", "old-recipe.json"):
+                raise PermissionError("busy")
+            return replace(src, dest)
+
+        with patch.object(Path, "replace", locked), self.assertRaises(RuntimeError) as error:
+            worker.handle(self.msg)
+        self.assertIsInstance(error.exception.__cause__, PermissionError)
+        self.assertEqual(self.snapshot()[:2], original[:2])
+        folder, = self.song.parent.glob(".singinglab-save-*")
+        self.assertIn(folder.name, str(error.exception))
+        self.assertNotIn(str(self.song.parent), str(error.exception))
+        for dest in [self.cfg, self.state]:
+            backup = folder / ("old-" + dest.name)
+            self.assertIn(backup.name, str(error.exception))
+            backup.replace(dest)
+        self.assertEqual(self.snapshot(), original)
+
+    def test_busy_new_record_does_not_claim_an_old_backup(self):
+        self.state.unlink()
+        original = self.snapshot()
+        replace, unlink = Path.replace, Path.unlink
+
+        def locked(src, dest):
+            if dest == self.audio:
+                raise PermissionError("busy")
+            return replace(src, dest)
+
+        def busy_delete(path, *args, **kwargs):
+            if path == self.state:
+                raise PermissionError("busy")
+            return unlink(path, *args, **kwargs)
+
+        with patch.object(Path, "replace", locked), patch.object(Path, "unlink", busy_delete), \
+             self.assertRaises(RuntimeError) as error:
+            worker.handle(self.msg)
+        self.assertIn("新增", str(error.exception))
+        self.assertNotIn("old-edit.json", str(error.exception))
+        self.assertEqual(self.snapshot()[:-1], original[:-1])
+        self.assertTrue(self.state.is_file())
+        self.assertFalse(list(self.song.parent.glob(".singinglab-save-*")))
+
     def test_first_save_removes_new_record_on_failure_then_can_retry(self):
         self.state.unlink()
         self.assert_busy_preserves_files(self.audio)
