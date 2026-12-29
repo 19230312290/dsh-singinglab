@@ -114,7 +114,8 @@ export function webDocument(html: string, nonce: string): string {
           [...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim());
       });
       if (!visible) port.postMessage({error:assets.length ? '网页图片或视频未能加载。' : '网页没有可显示的内容。'});
-      else port.postMessage({ready:true, note: running.size || playingVideo ? '' : '当前网页未检测到 CSS 动画或视频。'});
+      else requestAnimationFrame(() => requestAnimationFrame(() =>
+        port.postMessage({ready:true, note: running.size || playingVideo ? '' : '当前网页未检测到 CSS 动画或视频。'})));
     }, { once: true });
   `;
   const end = html.lastIndexOf('</body>');

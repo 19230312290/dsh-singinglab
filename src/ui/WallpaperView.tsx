@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { getEngine } from './engine';
 import { controls, wallOrder, type WallMode } from './wallRender';
 import { createWallFrame } from './wallRenderFrame';
@@ -30,6 +30,7 @@ function Layer({ settings, active, onStatus }: Props) {
   const video = useRef<HTMLVideoElement>();
   const last = useRef({ settings, visible, onStatus });
   last.current = { settings, visible, onStatus };
+  const expiry = useRef<() => void>();
   const errors = useRef<string[]>(project.error ? [project.error] : []);
   const mode: WallMode | undefined = wallOrder(project)[step];
 
@@ -54,10 +55,10 @@ function Layer({ settings, active, onStatus }: Props) {
       setReady(false);
       setStep(i => i + 1);
     };
-    const timer = window.setTimeout(() => fail('壁纸加载超时。'), mode === 'scene' ? 45000 : 18000);
+    expiry.current = () => fail('壁纸加载超时。');
     const show = (note?: string) => {
       if (signal.aborted) return;
-      clearTimeout(timer);
+      expiry.current = undefined;
       setReady(true);
       report(mode, note);
     };
@@ -72,7 +73,14 @@ function Layer({ settings, active, onStatus }: Props) {
       video.current = player;
       player.style.cssText = 'display:block;width:100%;height:100%;object-fit:inherit';
       player.loop = player.playsInline = player.muted = true;
-      player.addEventListener('loadeddata', () => show(), { once: true, signal });
+      // loadeddata only guarantees decoding. Wait for the compositor to receive
+      // a frame before letting React retire the previous visible wallpaper.
+      if (typeof player.requestVideoFrameCallback === 'function') {
+        const id = player.requestVideoFrameCallback(() => show());
+        signal.addEventListener('abort', () => player.cancelVideoFrameCallback(id), { once: true });
+      } else {
+        player.addEventListener('loadeddata', () => requestAnimationFrame(() => show()), { once: true, signal });
+      }
       player.addEventListener('error', () => fail('视频无法解码或文件已失效。'), { signal });
       player.preload = 'auto';
       player.src = p.video!;
@@ -81,14 +89,16 @@ function Layer({ settings, active, onStatus }: Props) {
       const img = new Image();
       img.alt = '';
       img.style.cssText = 'display:block;width:100%;height:100%;object-fit:inherit';
-      img.addEventListener('load', () => show('正在显示静态预览。'), { once: true, signal });
+      img.addEventListener('load', () => {
+        void img.decode().then(() => show('正在显示静态预览。'), () => fail('预览图无法解码。'));
+      }, { once: true, signal });
       img.addEventListener('error', () => fail('预览图也无法打开，已显示默认背景。'), { once: true, signal });
       img.src = p.preview!;
       el.replaceChildren(img);
     }
     return () => {
       abort.abort();
-      clearTimeout(timer);
+      expiry.current = undefined;
       const player = video.current;
       if (player) {
         player.pause();
@@ -100,6 +110,14 @@ function Layer({ settings, active, onStatus }: Props) {
       el.replaceChildren();
     };
   }, [started, mode]);
+
+  // Hidden tabs may suspend both compositor callbacks and animation frames.
+  // Count only visible waiting time, without recreating a pending renderer.
+  useEffect(() => {
+    if (!started || !visible || !mode || ready) return;
+    const timer = window.setTimeout(() => expiry.current?.(), mode === 'scene' ? 45000 : 18000);
+    return () => clearTimeout(timer);
+  }, [started, visible, mode, ready]);
 
   useEffect(() => {
     if (!ready) return;
@@ -160,7 +178,7 @@ function Layer({ settings, active, onStatus }: Props) {
   }, [mode, paused, ready, mouse, parallax]);
 
   const { zoom, x, y, blur, brightness, contrast, saturation, mask, fit } = settings;
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = host.current;
     const frame = el?.querySelector('iframe');
     if (!el || mode !== 'web' || !ready || !frame) return;

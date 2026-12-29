@@ -8,10 +8,11 @@ import { Versions } from './Versions';
 import { LearnConfirm } from './LearnConfirm';
 import { api, type Hit, type SongSummary } from './api';
 import { getEngine } from './engine';
-import { WallSurface } from './Wallpapers';
+import { WallSurface, useWallBackground } from './Wallpapers';
 import { Icon } from './icons';
 
 export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroImage: string | null }) {
+  const customHero = useWallBackground('hero');
   const engine = getEngine();
   const s = useSyncExternalStore(engine.subscribe, engine.getState);
   const [query, setQuery] = useState('');
@@ -84,7 +85,7 @@ export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroI
         onBack={back} onRoot={() => navigate()} onSource={src => navigate(group.key, src.key)} onPlay={play} onLearn={setPicking}
         versions={data.versions} collectionName={folder.name}
         renameDisabled={tools.disabled} onRename={song => tools.show({ kind: 'version', id: 'v:' + song.id, original: song.voice || song.voiceId || '未标注角色' })} /> : <>
-      <section className="sl-hero" style={heroImage ? { backgroundImage: `url(${heroImage})` } : undefined}>
+      <section className="sl-hero" style={heroImage && !customHero ? { backgroundImage: `url(${heroImage})` } : undefined}>
         <WallSurface area="hero" />
         <div className="sl-hero-text">
           <div className="sl-hero-kicker"><Icon name="fish" size={16} /> 大肥鱼的唱片架</div>

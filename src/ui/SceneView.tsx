@@ -11,7 +11,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { api, type SongDetail } from './api';
 import { getEngine } from './engine';
-import { WallSurface, useWalls } from './Wallpapers';
+import { WallSurface, useWalls, useWallBackground } from './Wallpapers';
 import { FxLayer } from './FxLayer';
 import { LivingScene } from './LivingScene';
 import { Lyrics } from './Lyrics';
@@ -20,10 +20,9 @@ import { place, toPx, upper, type Placement, type SceneSpec } from './scene';
 interface Props { spec: SceneSpec; song: SongDetail | null }
 
 export function SceneView({ spec, song }: Props) {
-  const { reports, visible, pair } = useWalls();
-  const status = reports.player;
-  const drawWorld = visible === 'player' && !(status && status.id === pair.player.id &&
-    status.mode !== 'default' && status.mode !== 'loading');
+  const { visible } = useWalls();
+  const custom = useWallBackground('player');
+  const drawWorld = visible === 'player' && !custom;
   const box = useRef<HTMLDivElement>(null);
   const world = useRef<HTMLDivElement>(null);
   const [p, setP] = useState<Placement | null>(null);

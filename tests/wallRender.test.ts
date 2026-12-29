@@ -74,13 +74,21 @@ describe('wallpaper rendering', () => {
       const parent = {};
       let receive!: (e: unknown) => Promise<void>;
       let result!: { ready?: boolean; error?: string; note?: string };
+      const paints: Array<() => void> = [];
       runInNewContext(code, {
+        requestAnimationFrame: (fn: () => void) => paints.push(fn),
         parent, window: { addEventListener: (_: string, fn: typeof receive) => { receive = fn; } },
         document: { querySelectorAll: () => [node], getAnimations: () => [] },
         getComputedStyle: () => ({ visibility: 'visible' }), clearTimeout, setTimeout,
       });
       await receive({ source: parent, ports: [{ postMessage: (v: typeof result) => { result = v; } }],
         data: { settings: { paused: true } } });
+      if (paints.length) {
+        expect(result).toBeUndefined();
+        paints.shift()!();
+        expect(result).toBeUndefined();
+        paints.shift()!();
+      }
       return result;
     };
     expect((await check('video', {}, false)).error).toMatch(/未能加载/);

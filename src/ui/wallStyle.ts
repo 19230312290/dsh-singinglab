@@ -1,9 +1,18 @@
 export const wallStyle = `
+.sl-wall-anchor { position:absolute; inset:0; pointer-events:none; }
 .sl-wall-surface { position:absolute; inset:0; pointer-events:none; overflow:hidden; isolation:isolate; }
+.sl-wall-surface:not([data-render="default"]) { background:linear-gradient(145deg,#263752,#111f37); }
+.sl-wall-preview { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
 .sl-hero { isolation:isolate; }
-.sl-hero > .sl-wall-surface { z-index:-2; }
 .sl-hero::before { z-index:-1; }
-.sl-scene:has(.sl-wall-surface[data-render]:not([data-render="default"], [data-render="loading"])) .sl-glass {
+/* The shared layer is below the transparent page. Never crossfade both
+   panes over the host background while that layer is changing bounds. */
+.sl-root:has(.sl-wall-anchor[data-selected]) .sl-pane { transition:none; transform:none; }
+.sl-root :is(.sl-hero,.sl-scene):has(> .sl-wall-anchor[data-custom]) { background:transparent; }
+.sl-root:not(:has(.sl-wall-surface)) :is(.sl-hero,.sl-scene):has(> .sl-wall-anchor[data-custom]) {
+  background:linear-gradient(145deg,#263752,#111f37);
+}
+.sl-scene:has(> .sl-wall-anchor[data-custom]) .sl-glass {
   color:white; --ink:white; --ink-2:#e8f2ff; --ink-3:#e0eeff; text-shadow:0 2px 8px #071329,0 1px 2px #071329;
   background:radial-gradient(ellipse at center,#06102a52,transparent 74%);
 }
