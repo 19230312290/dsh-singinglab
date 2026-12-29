@@ -3,68 +3,65 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/19230312290/dsh-singinglab/releases/tag/v0.0.3-local.10"><b>下载插件</b></a> ·
-  <a href="./docs/guide.md">安装指南</a> ·
-  <a href="./docs/vocal-editor.md">逐句修音</a> ·
-  <a href="./docs/first-snow.csv">分唱表</a>
+  <a href="./docs/guide.md#start"><b>首次使用</b></a> ·
+  <a href="./docs/vocal-editor.md">逐句换唱</a> ·
+  <a href="./docs/first-snow.csv">分唱表</a> ·
+  <a href="https://github.com/19230312290/dsh-singinglab/releases/tag/v0.0.3-local.10">下载插件</a>
 </p>
 
-# SingingLab · 让不同的声音接唱同一首歌
+# 下一句，谁来接？
 
-SingingLab 是一款 **DeepSeek Harness 本地翻唱插件**。你可以从 B 站选择音源，用自己的 RVC 模型翻唱，逐句修音，再配上同步歌词和 MV。
+**SingingLab** 是 **DeepSeek Harness** 的本地翻唱插件。用自己的 RVC 声音模型，像给剧本选角一样，给每句歌词挑主唱。
 
-我是 [NeimuyukiYo](https://github.com/19230312290)。做五人清唱时，我碰到两个问题。轻声回应几乎听不见，几个人一起唱时，又很难分清谁是谁。最想单独听一遍的，往往就是换人的那一句。
+**小雪**唱完「车站的钟慢了半拍」，**青岚**接一句「你把手伸出窗外」。话筒回到小雪手里时，再帮她把唱得轻的字托起来。
 
-所以我把修音页做成了现在的样子。**点一句，看到谁在唱，单独听清这一句，再放回整首里听。**
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="./.github/media/first-snow.png">
+  <img src="./.github/media/first-snow.gif" width="100%" alt="《初雪来信》逐句换唱演示。选中第二句，把选段角色从小雪换成青岚，再选中第三句，将小雪的弱字从 0% 调到 45%。">
+</picture>
 
-## 先选你要用的版本
+*《初雪来信》 · [local.11 源码版](./docs/vocal-editor.md#build) · [静态图](./.github/media/first-snow.png)*<br>
+*动图录自专业修音界面。台词为原创示例，角色名、波形和音高均为演示数据。*
 
-| 想做什么 | 从这里开始 |
-| --- | --- |
-| 安装后直接点歌、切换角色版本、按句调音、配歌词和 MV | [下载 local.10 桌面安装包](https://github.com/19230312290/dsh-singinglab/releases/download/v0.0.3-local.10/dsh-singinglab-0.0.3-local.10.tgz) · [首次使用](./docs/guide.md) |
-| 把几句交给另一个角色，单独处理弱字、闷哑和齿音 | [查看 local.11 源码](https://github.com/19230312290/dsh-singinglab/tree/main) · [构建与试用](./docs/vocal-editor.md) |
+## 想试试？选一个起点
 
-**源码和安装包有版本差异。** 主线源码已包含 local.11 的逐句换唱和人声检查器。当前公开桌面包仍为 local.10，需要新版功能请按上面的指南从源码构建。两版共用插件标识和数据目录，切换前请备份歌库与设置。
+- **先唱一首**　[下载 local.10 桌面安装包](https://github.com/19230312290/dsh-singinglab/releases/download/v0.0.3-local.10/dsh-singinglab-0.0.3-local.10.tgz) · [安装与选模型](./docs/guide.md#start)<br>
+  从 B 站选歌，换个声音翻唱，跟着同步歌词听一遍，再配上喜欢的 MV。
+- **像动图里那样接唱**　[构建 local.11 源码版](./docs/vocal-editor.md#build) · [打开示例分唱表](./docs/first-snow.csv)<br>
+  把表里的小雪和青岚换成你声音库里的名字，按自己的歌调整时间和歌词，再到「专业修音 → 台词」导入。
 
-## 四句台词，两个人接唱
+> 公开安装包 local.10 还没有动图里的逐句换唱。两个版本共用歌库和设置，切换前请[先备份](./docs/guide.md#versions)。
 
-![专业修音演示，顶部按时间对应小雪和青岚的台词，右侧只调整第一句的人声](./docs/phrase-editor.png)
+## 换人的那一秒，值得多听一遍
 
-*开发版界面实截，使用原创示例《初雪来信》和模拟的音高、波形数据。小雪和青岚是演示用的角色名。*
+我是 [NeimuyukiYo](https://github.com/19230312290)。做五人清唱时，最让我头疼的是那句轻声的回应。混在一起，几乎听不见。等到五个人都开口了，又分不清谁是谁。
 
-| 时间 | 主唱 | 台词 | 这一句怎么处理 |
-| --- | --- | --- | --- |
-| 0.55–2.90 秒 | 小雪 | 车站的钟慢了半拍 | 先听清「慢」的字头，尝试轻检索与去闷哑 |
-| 3.10–5.20 秒 | 青岚 | 你把手伸出窗外 | 保持原参数，听两人交接的音量差 |
-| 5.40–7.95 秒 | 小雪 | 说掌心接住了冬天 | 只给这一句加 1 dB，轻托弱字 |
-| 8.20–10.65 秒 | 青岚 | 等我回头只剩一滴水 | 单独收一点齿音，再听整段 |
+现在我会把换人的那一小段单独拎出来听。拿上面的四句试试。
 
-[打开可导入的 CSV](./docs/first-snow.csv) · [看懂每一列和每个滑杆](./docs/vocal-editor.md)
+1. **先听一个人。** 双击「你把手伸出窗外」，只听青岚的角色声。想知道字头是不是原来就轻，点「原人声」对照。
+2. **再听两个人交接。** 在音符区空白处拖出一段，框住第二句的尾巴和第三句的开头，按 <kbd>L</kbd> 开启循环，按空格播放。
+3. **只改小雪这一句。** 选中「说掌心接住了冬天」，调一调「弱字」。用 **A 歌库版 / B 修后** 比较同一段混音，听满意再保存。
 
-在「专业修音」里双击时间线上的台词，先独听角色声，再用 **A 歌库版 / B 修后** 比较同一段混音。底部蓝框拖中间平移，拖两端缩放。每个时刻只分配一位主唱，目前支持轮唱，不会自动生成多声部合唱。
+每个时刻只有一位主唱，适合轮流接唱。多人同时唱的和声需要另外编排。[查看完整编辑器和参数说明 →](./docs/vocal-editor.md)
 
-## 同一首歌，保留几种唱法
+## 同一首歌，留几种唱法
 
-「歌名 → 翻唱来源 → 角色版本」是歌库的三层结构。想比较不同角色唱同一句时，可以从同一来源新学角色，保留原来的成品、歌词和修音记录。只想换一张画面，也可以单独给这个版本配图、导入本地 MV 或选择 B 站分 P。
+想听同一首歌由不同的人唱？从同一个音源新学一个角色版本，原来的成品、歌词和修音记录都能保留。每个版本还可以单独配图、导入本地 MV，或选择 B 站分 P。
 
 <table>
   <tr>
-    <td width="50%"><img src="./docs/player-day.jpg" alt="内置日间播放器，窗前显示同步歌词"></td>
-    <td width="50%"><img src="./docs/player-night.jpg" alt="内置夜间播放器，雨夜海面与播放卡片"></td>
+    <td width="50%"><img src="./docs/player-day.jpg" alt="日间播放器，窗前显示同步歌词"></td>
+    <td width="50%"><img src="./docs/player-night.jpg" alt="夜间播放器，雨夜海面与播放卡片"></td>
   </tr>
-  <tr><td align="center">日间 · 跟着歌词定位</td><td align="center">夜间 · 保留喜欢的画面</td></tr>
+  <tr><td align="center">白天 · 跟着歌词找一句</td><td align="center">夜里 · 配着雨景听整首</td></tr>
 </table>
 
-- **第一次用**　从「学歌设置 → 一键准备」开始，再导入有权使用的 RVC 声音模型。[安装、选模型与学第一首歌](./docs/guide.md#start)
-- **已经有歌库**　先分清新学、重学和保存的区别。[版本管理与备份](./docs/guide.md#versions)
-- **遇到问题**　[高音、分轨与播放排查](./docs/guide.md#trouble) · [查看本分支的更新记录](https://github.com/19230312290/dsh-singinglab/commits/main/)
+[管理角色版本与备份](./docs/guide.md#versions) · [高音、分轨与播放排查](./docs/guide.md#trouble) · [版本记录](./CHANGELOG.md)
 
-## 参与维护
+## 项目与维护
 
-[从第一次改动开始](./docs/maintenance.md) · [版本记录](./CHANGELOG.md) · [自动检查](https://github.com/19230312290/dsh-singinglab/actions)
+[维护手册](./docs/maintenance.md) · [自动检查](https://github.com/19230312290/dsh-singinglab/actions) · [最近的改动](https://github.com/19230312290/dsh-singinglab/commits/main/)
 
-## 项目来源
-
-由 [NeimuyukiYo](https://github.com/19230312290) 维护这个分支。感谢 [luckui/dsh-singinglab](https://github.com/luckui/dsh-singinglab) 提供原始插件、播放器场景和学歌流程。插件沿用 [MIT 许可](./LICENSE)，推理引擎和模型来源分别见 [第三方声明](./engine/NOTICE.md) 与 [模型目录](./assets/catalog.json)。
+这个分支由 [NeimuyukiYo](https://github.com/19230312290) 维护。感谢 [luckui/dsh-singinglab](https://github.com/luckui/dsh-singinglab) 提供原始插件、播放器场景和学歌流程。插件沿用 [MIT 许可](./LICENSE)，推理引擎和模型来源分别见 [第三方声明](./engine/NOTICE.md) 与 [模型目录](./assets/catalog.json)。
 
 仓库不附带歌库、角色模型或翻唱成品。请使用已获许可的声音、歌曲和画面，分享作品前确认各项素材的使用范围。
