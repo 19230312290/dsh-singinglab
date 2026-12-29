@@ -352,16 +352,25 @@ export function apply(ctx: HostContext): void {
   });
 
   route('/api/dsh-singinglab/edit-phrase', ['POST'], async (request) => {
-    const body = await request.json().catch(() => ({})) as EditRequest & { start?: number; end?: number; vocalOnly?: boolean };
+    const body = await request.json().catch(() => ({})) as EditRequest & { start?: number; end?: number; vocalOnly?: boolean; inlineAudio?: boolean };
     const { dir, edit, rt } = await editable(body.id ?? null);
     const f0 = f0In(body.f0);
     const start = Number(body.start), end = Math.min(Number(body.end), start + 60);
     if (!f0 || !Number.isFinite(start) || start < 0 || !(end > start)) return json({ ok: false, error: '要渲染哪一段？' }, 400);
     const ops = body.ops === undefined ? (await readEditState(dir)).ops : body.ops;
     const voices = await editVoices(body, rt.managed, ops, framesOf(f0), { start, end });
-    const out = await worker.call(rt, { cmd: 'phrase', dir: edit, cfg: rt.cfg, ...voices, voiceFocus: body.voiceFocus === true,
-      start, end, f0, key: Number(body.key) || 0, vocalOnly: body.vocalOnly === true });
-    return json({ ok: true, start: out.start, end: out.end, renderSec: out.renderSec });
+    return worker.call(rt, { cmd: 'phrase', dir: edit, cfg: rt.cfg, ...voices, voiceFocus: body.voiceFocus === true,
+      start, end, f0, key: Number(body.key) || 0, vocalOnly: body.vocalOnly === true }, async out => {
+      if (body.inlineAudio !== true)
+        return json({ ok: true, start: out.start, end: out.end, renderSec: out.renderSec });
+      // 旧客户端仍能读取最近一次的 phrase.wav。新客户端直接收到自己这一句的快照。
+      const audio = await readFile(join(edit, 'phrase.wav'));
+      return new Response(audio as Uint8Array<ArrayBuffer>, { headers: {
+        'content-type': 'audio/wav', 'cache-control': 'no-store',
+        'x-singinglab-start': String(out.start), 'x-singinglab-end': String(out.end),
+        'x-singinglab-render-sec': String(out.renderSec),
+      } });
+    });
   });
 
   route('/api/dsh-singinglab/edit-save', ['POST'], async (request) => {

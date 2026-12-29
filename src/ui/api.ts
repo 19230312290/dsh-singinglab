@@ -29,11 +29,33 @@ export interface EditData {
 
 const BASE = '/api/dsh-singinglab';
 
+function request(path: string, body: unknown) {
+  return fetch(`${BASE}/${path}`, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+}
+
 async function post<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(`${BASE}/${path}`, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const res = await request(path, body);
   const out = await res.json();
   if (!out.ok) throw new Error(out.error ?? `HTTP ${res.status}`);
   return out as T;
+}
+
+interface PhraseReply { start: number; end: number; renderSec: number; audio?: ArrayBuffer }
+
+async function editPhrase(id: string, start: number, end: number, f0: string, key: number, voiceFocus: boolean,
+  voiceId?: string, focusRate?: number, ops?: import('../editor').EditOp[], vocalOnly = false): Promise<PhraseReply> {
+  const res = await request('edit-phrase', { id, start, end, f0, key, voiceFocus, voiceId, focusRate, ops, vocalOnly, inlineAudio: true });
+  if (res.ok && res.headers.get('content-type')?.startsWith('audio/wav')) {
+    const seconds = (key: string) => Number(res.headers.get('x-singinglab-' + key) || NaN);
+    const from = seconds('start'), to = seconds('end'), renderSec = seconds('render-sec');
+    if (![from, to, renderSec].every(Number.isFinite) || from < 0 || to <= from || renderSec < 0)
+      throw new Error('缺少本次试听的时间信息，请重新试听');
+    return { start: from, end: to, renderSec, audio: await res.arrayBuffer() };
+  }
+  // 旧版宿主只返回渲染时间，仍需单独取音。
+  const out = await res.json();
+  if (!out.ok) throw new Error(out.error ?? `HTTP ${res.status}`);
+  return out;
 }
 
 async function get<T>(path: string): Promise<T> {
@@ -59,7 +81,7 @@ export const api = {
   },
   editSpecUrl: (id: string, layer: string) => `${BASE}/edit-spec?id=${encodeURIComponent(id)}&layer=${layer}`,
   editAudioUrl: (id: string, name: Stem | 'accomp' | 'phrase', key: number, voiceFocus = false) => `${BASE}/edit-audio?id=${encodeURIComponent(id)}&name=${name}&key=${key}&focus=${voiceFocus ? 1 : 0}`,
-  editPhrase: (id: string, start: number, end: number, f0: string, key: number, voiceFocus: boolean, voiceId?: string, focusRate?: number, ops?: import('../editor').EditOp[], vocalOnly = false) => post<{ start: number; end: number; renderSec: number }>('edit-phrase', { id, start, end, f0, key, voiceFocus, voiceId, focusRate, ops, vocalOnly }),
+  editPhrase,
   editSave: (id: string, f0: string, key: number, ops: import('../editor').EditOp[], voiceFocus: boolean, voiceId?: string, focusRate?: number, newVersion = false) => post<{ songId?: string; sec: number; editedAt: number }>('edit-save', { id, f0, key, ops, voiceFocus, voiceId, focusRate, newVersion }),
   jobs: (after = 0) => get<{ jobs: Job[]; missing: string | null; commands: Array<{ id: number; type: 'play' | 'edited'; songId: string }> }>(`jobs?after=${after}`),
   cancel: (id: string) => post<{ ok: boolean }>('cancel', { id }),
