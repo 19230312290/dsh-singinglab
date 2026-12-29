@@ -32,9 +32,12 @@ export class EditWorker {
 
   constructor(private readonly script: string) {}
 
-  /** 排队调一个命令；进程没起就起 */
-  call<T = any>(rt: WorkerRuntime, msg: Record<string, unknown>): Promise<T> {
-    const run = this.queue.then(() => this.send<T>(rt, msg));
+  /** 在队列内取走结果，防止下一条命令覆盖同名的临时文件。 */
+  call<T = any>(rt: WorkerRuntime, msg: Record<string, unknown>, consume?: (reply: any) => Promise<T>): Promise<T> {
+    const run = this.queue.then(async () => {
+      const reply = await this.send<T>(rt, msg);
+      return consume ? consume(reply) : reply;
+    });
     this.queue = run.catch(() => {});
     return run;
   }

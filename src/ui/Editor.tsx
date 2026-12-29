@@ -449,7 +449,8 @@ export function Editor({ id, onClose }: Props) {
           setBusy('正在生成这句试听，第一次可能稍等一会儿…');
           const out = await api.editPhrase(id, a, b, encode(f0), key, focus, voice, rate, data.supportsVocalEdits ? ops.filter(op => op.kind === 'vocal') : undefined, solo);
           if (request.current !== token) return;
-          const buf = await p.buffer(`${api.editAudioUrl(id, 'phrase', key)}&t=${Date.now()}`);
+          const buf = out.audio ? await p.ctx.decodeAudioData(out.audio)
+            : await p.buffer(`${api.editAudioUrl(id, 'phrase', key)}&t=${Date.now()}`);
           if (request.current !== token) return;
           setBusy(null);
           setNote(simple ? '可点「听原版」对比歌库里同一段的声音。' : `这一段渲染用了 ${out.renderSec} 秒`);
