@@ -98,15 +98,23 @@ def _balance(samples):
     return samples
 
 
-def _singers(voices, first, last, synth):
-    """每个声音合并重叠的上下文，并按模型分组，避免多次载入同一个角色。"""
+def _singers(base, voices, first, last, synth):
+    """原角色沿用完整试听或保存区间。替唱角色只合并重叠的上下文。"""
     groups = defaultdict(list)
+    original = _key(base)
+    # 保持与不换人时相同的推理顺序和响度参考。全段换人时这个组为空。
+    groups[original] = []
     seams = [0] + [min(SEAM, (a[1] - a[0]) * HOP // 2, (b[1] - b[0]) * HOP // 2)
                    for a, b in zip(voices, voices[1:])] + [0]
     for i, (a, b, cfg) in enumerate(voices):
-        clips = groups[_key(cfg)]
+        key = _key(cfg)
+        clips = groups[key]
         # 相邻角色只在交接处共享很短的余弦窗。试听窗口本身已包含前后文。
-        start, stop = max(0, a - PAD), min(last - first, b + PAD)
+        if key == original:
+            # 按剩下的短句分别推理和校准会改变未选中的歌词，只在写回时切出片段。
+            start, stop = 0, last - first
+        else:
+            start, stop = max(0, a - PAD), min(last - first, b + PAD)
         if clips and start <= clips[-1][1]:
             clips[-1][1] = stop
         else:
@@ -174,7 +182,7 @@ def _repair(x, f0, gains):
 def render_track(base, edits, first, last, f0, synth):
     """synth(cfg, 帧起, 帧止) 返回与原音同时间基准的 44.1 kHz 单声道。"""
     voices, fx = _runs(base, edits, first, last)
-    track = _singers(voices, first, last, synth)
+    track = _singers(base, voices, first, last, synth)
     if not fx:
         return track
     # 滤波在未修改的人声上向两侧各多取 180 ms。只把选区内的处理结果写回。
