@@ -10,7 +10,8 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import type { VocalEdit } from './vocalEdits';
+import { compose } from './pitch';
+import { checkEditOps, EditInputError, type VocalEdit } from './vocalEdits';
 export type { VocalEdit } from './vocalEdits';
 
 const IDLE_MS = 5 * 60_000;
@@ -134,9 +135,49 @@ export async function hasEdit(songDir: string): Promise<boolean> {
   return stat(join(editDir(songDir), 'dry.flac')).then((s) => s.isFile(), () => false);
 }
 
-export async function readEditState(songDir: string): Promise<EditState> {
-  const raw = JSON.parse((await readFile(join(editDir(songDir), 'edit.json'), 'utf8')).replace(/^﻿/, ''));
-  return { format: 1, autoKey: Number(raw.autoKey) || 0, key: Number(raw.key ?? raw.autoKey) || 0, keyScores: raw.keyScores, voiceFocus: raw.voiceFocus === true, ops: Array.isArray(raw.ops) ? raw.ops : [] };
+function readKey(value: unknown): number {
+  const key = typeof value === 'string' && value.trim() ? Number(value) : value;
+  if (typeof key !== 'number' || !Number.isFinite(key) || Math.abs(key) > 24)
+    throw new EditInputError('升降调数值无效');
+  return key;
+}
+
+export async function readEditState(songDir: string, frames = Number.MAX_SAFE_INTEGER): Promise<EditState> {
+  const text = await readFile(join(editDir(songDir), 'edit.json'), 'utf8');
+  try {
+    const raw = JSON.parse(text.replace(/^\uFEFF/, ''));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new EditInputError('文件格式有误');
+    if (raw.format !== undefined && raw.format !== 1) throw new EditInputError('版本不兼容，请用保存它的版本打开');
+    if (raw.ops === undefined && ((raw.key === undefined && raw.autoKey === undefined) ||
+        Object.keys(raw).some(k => !['format', 'key', 'autoKey', 'keyScores', 'voiceFocus'].includes(k))))
+      throw new EditInputError('找不到可识别的修音步骤');
+    if (raw.voiceFocus !== undefined && typeof raw.voiceFocus !== 'boolean')
+      throw new EditInputError('角色声线设置无效');
+    const autoKey = raw.autoKey === undefined ? 0 : readKey(raw.autoKey);
+    const key = raw.key === undefined ? autoKey : readKey(raw.key);
+    const ops = raw.ops === undefined ? [] : raw.ops;
+    checkEditOps(ops, frames);
+    return { format: 1, autoKey, key, keyScores: raw.keyScores, voiceFocus: raw.voiceFocus === true, ops };
+  } catch (err) {
+    const reason = err instanceof EditInputError ? err.message : '文件内容不完整';
+    throw new EditInputError(`修音记录无法打开（${reason}）。原文件已保留，如有损坏可从备份恢复 edit.json。`);
+  }
+}
+
+export function checkPitch(pitch: Float32Array): Float32Array {
+  if (!pitch.length || pitch.some(hz => !Number.isFinite(hz) || hz < 0))
+    throw new EditInputError('修音记录含有无效音高，原文件已保留。请撤销异常改动或从备份恢复。');
+  return pitch;
+}
+
+export async function readEditTracks(dir: string) {
+  const edit = editDir(dir);
+  const [raw, plan] = await Promise.all([readNpy(join(edit, 'raw.npy')), readNpy(join(edit, 'plan.npy'))]);
+  if (!raw) throw new EditInputError('这首的音高读不到');
+  const state = await readEditState(dir, (plan ?? raw).length);
+  // 单次移调可能合法，叠加后仍可能溢出。避免把无效音高送入编辑器。
+  checkPitch(state.ops.length ? compose(raw, plan, state.ops) : plan ?? raw);
+  return { raw, plan, state };
 }
 
 /** 读 numpy 的 .npy（一维 float32/float64），转成 float32 */
