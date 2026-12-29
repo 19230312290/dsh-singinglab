@@ -368,6 +368,27 @@ def mouth_of(vocal: np.ndarray) -> list[float]:
     return [round(float(v), 2) for v in np.clip(rms / top, 0, 1)]
 
 
+def rvc_fingerprints(cfg: dict) -> list[str] | None:
+    """路径不变也可能换过权重或索引。读不到时交给换声流程处理，不复用断点。"""
+    # rvc_convert 在 Applio 目录下运行，内置引擎会将 trained 索引改指 added。
+    base = Path(cfg.get("applioDir", "."))
+    paths = [base / cfg["rvcModel"]]
+    if cfg.get("rvcIndex") and float(cfg.get("indexRate", 0.3)) > 0:
+        index = cfg["rvcIndex"]
+        paths.append(base / index)
+        effective = index.strip().strip('"').strip("\n").strip('"').strip().replace("trained", "added")
+        if effective != index:
+            paths.append(base / effective)
+    hashes = []
+    try:
+        for path in paths:
+            with path.open("rb") as f:
+                hashes.append(hashlib.file_digest(f, "sha256").hexdigest())
+    except OSError:
+        return None
+    return hashes
+
+
 def resume_steps(work: Path, audio: Path, cfg: dict, key: int | None, max_sec: float):
     """只复用同一音源、配方、调号下完整交付的步骤。中断或缺轨时从该步重算。"""
     manifest = work / "resume.json"
@@ -390,11 +411,16 @@ def resume_steps(work: Path, audio: Path, cfg: dict, key: int | None, max_sec: f
     def step(name: str, target: Path, fn, *extra: Path):
         nonlocal steps
         outputs = (target, *extra)
+        # 只给换声步骤加指纹。旧断点仍能复用分离和音高等上游结果。
+        assets = rvc_fingerprints(cfg) if name == "rvc" else []
+
         def stamp():
-            return [name, *[[p.stat().st_size, p.stat().st_mtime_ns] for p in outputs if p.is_file()]]
+            if assets is None or not all(p.is_file() for p in outputs):
+                return None
+            return [name, *[[p.stat().st_size, p.stat().st_mtime_ns] for p in outputs], *assets]
 
         current = stamp()
-        if steps and len(current) == len(outputs) + 1 and steps[0] == current:
+        if steps and current is not None and steps[0] == current:
             completed.append(steps.pop(0))
             emit(step=name, state="cached")
             return
@@ -403,8 +429,11 @@ def resume_steps(work: Path, audio: Path, cfg: dict, key: int | None, max_sec: f
         emit(step=name, state="start")
         t = time.time()
         fn()
-        completed.append(stamp())
-        record()
+        result = stamp()
+        # 换声期间文件也可能被替换，此时无法证明成品对应哪份模型。
+        if result is not None and (name != "rvc" or assets == rvc_fingerprints(cfg)):
+            completed.append(result)
+            record()
         times[name] = round(time.time() - t, 1)
         emit(step=name, state="done", sec=times[name])
 
