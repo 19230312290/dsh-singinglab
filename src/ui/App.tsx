@@ -4,6 +4,7 @@ import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { api } from './api';
 import { getEngine } from './engine';
 import { LearnPill } from './Learning';
+import { WallProvider, SceneButton } from './Wallpapers';
 import { Library } from './Library';
 import { StudioPanel } from './Studio';
 import { Editor } from './Editor';
@@ -86,7 +87,7 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       if (e.defaultPrevented || el?.closest('input, textarea, select, [role="slider"]') || el?.isContentEditable) return;
-      if (!document.querySelector('.sl-root') || document.querySelector('.sl-editor, .sl-lyric-dialog, .sl-display-dialog, .sl-bili-dialog')) return;
+      if (!document.querySelector('.sl-root') || document.querySelector('.sl-editor, .sl-lyric-dialog, .sl-display-dialog, .sl-bili-dialog, .sl-wall-panel')) return;
       if (e.code === 'Space' && el?.closest('button')) return;
       if (e.code === 'Space') { e.preventDefault(); engine.toggle(); }
       else if (e.code === 'ArrowRight' && view === 'now') engine.seek(engine.time + 5);
@@ -101,6 +102,7 @@ export function App() {
 
   return (
     <div className={`sl-root sl-view-${view} sl-theme-${theme}`}>
+      <WallProvider visible={view === 'library' ? 'hero' : 'player'}>
       <div className="sl-libbg" aria-hidden style={bg ? { backgroundImage: `url(${bg})` } : undefined} />
       <div className="sl-views">
         <div className="sl-pane sl-pane-lib" aria-hidden={view !== 'library'} ref={(el) => { el?.toggleAttribute('inert', view !== 'library'); }}>
@@ -111,8 +113,10 @@ export function App() {
         </div>
       </div>
       <div className="sl-overlay">
+        {view === 'library' && <SceneButton area="hero" />}
         <LearnPill />
       </div>
+      </WallProvider>
       <StudioPanel open={studioOpen} onClose={() => setStudioOpen(false)} />
       {editing ? <Editor key={editing} id={editing} onClose={() => engine.openEditor(null)} /> : null}
     </div>

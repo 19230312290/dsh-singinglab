@@ -29,4 +29,17 @@ await build({
   footer: { js: 'return module.exports;}});' },
   define: { 'process.env.NODE_ENV': '"production"' },
 });
-console.log('built lib/index.js and lib/client.js');
+// Serve the renderer only to users who select a local Scene wallpaper.
+await build({
+  entryPoints: ['src/ui/wallRenderScene.ts'],
+  outfile: 'lib/wall-scene.js',
+  bundle: true,
+  platform: 'browser',
+  format: 'iife',
+  target: 'es2022',
+  // Even a typeof probe on Window.caches throws in an opaque-origin iframe.
+  // Use WebWallGL's built-in no-cache path without granting origin privileges.
+  define: { caches: 'undefined' },
+  minify: true,
+});
+console.log('built lib/index.js, lib/client.js and lib/wall-scene.js');

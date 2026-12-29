@@ -11,6 +11,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { api, type SongDetail } from './api';
 import { getEngine } from './engine';
+import { WallSurface, useWalls } from './Wallpapers';
 import { FxLayer } from './FxLayer';
 import { LivingScene } from './LivingScene';
 import { Lyrics } from './Lyrics';
@@ -19,6 +20,10 @@ import { place, toPx, upper, type Placement, type SceneSpec } from './scene';
 interface Props { spec: SceneSpec; song: SongDetail | null }
 
 export function SceneView({ spec, song }: Props) {
+  const { reports, visible, pair } = useWalls();
+  const status = reports.player;
+  const drawWorld = visible === 'player' && !(status && status.id === pair.player.id &&
+    status.mode !== 'default' && status.mode !== 'loading');
   const box = useRef<HTMLDivElement>(null);
   const world = useRef<HTMLDivElement>(null);
   const [p, setP] = useState<Placement | null>(null);
@@ -43,7 +48,7 @@ export function SceneView({ spec, song }: Props) {
   // 呼吸 + 视差：直接改 transform，不走 React
   useEffect(() => {
     const el = box.current, w = world.current;
-    if (!el || !w) return;
+    if (!drawWorld || !el || !w) return;
     const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
     let mx = 0, my = 0, cx = 0, cy = 0, raf = 0;
     const onMove = (e: PointerEvent) => {
@@ -69,7 +74,7 @@ export function SceneView({ spec, song }: Props) {
       cancelAnimationFrame(raf);
       el.removeEventListener('pointermove', onMove);
     };
-  }, []);
+  }, [drawWorld]);
 
   const img = p ? { left: p.left, top: p.top, width: spec.width * p.scale, height: spec.height * p.scale } : null;
   const glass = p ? toPx(spec.glass, spec, p) : null;
@@ -82,7 +87,7 @@ export function SceneView({ spec, song }: Props) {
 
   return (
     <div className="sl-scene" ref={box}>
-      <div className="sl-scene-world" ref={world}>
+      {drawWorld && <div className="sl-scene-world" ref={world}>
         {img && spec.mask
           ? <LivingScene image={api.assetUrl(spec.image)} mask={api.assetUrl(spec.mask)} blur={spec.fog ? api.assetUrl(spec.fog) : undefined} rain={!!spec.rain} horizon={spec.horizon ?? 0.5} style={img} />
           : img ? <img className="sl-scene-img" src={api.assetUrl(spec.image)} alt="" style={img} draggable={false} /> : null}
@@ -94,7 +99,8 @@ export function SceneView({ spec, song }: Props) {
         {p ? <Sparkles spec={spec} p={p} w={size.w} h={size.h} /> : null}
         {p ? <FxLayer spec={spec} p={p} w={size.w} h={size.h} /> : null}
         {p && spec.turntable ? <Turntable spec={spec} p={p} /> : null}
-      </div>
+      </div>}
+      <WallSurface area="player" />
       {glass ? (
         <div className="sl-glass" style={glass}>
           <Lyrics song={song} variant="glass" />

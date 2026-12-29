@@ -65,6 +65,12 @@
 
 [管理角色版本与备份](./docs/guide.md#versions) · [高音、分轨与播放排查](./docs/guide.md#trouble) · [版本记录](./CHANGELOG.md)
 
+## 给歌库和播放器换一幅风景
+
+开发版支持本机 Wallpaper Engine 订阅。点首页右上角的「场景设置」换横幅，或从播放卡片的「画面 → 场景设置」换播放页背景。两处可以共用一张壁纸，分别调整人物位置。播放 MV 时，壁纸会让出画面。
+
+没有安装 Wallpaper Engine 也能照常用原来的白天和雨夜。视频、实时场景和本地网页的支持范围各有不同，依赖第三方脚本的网页会尝试备用视频或预览图。公开安装包 local.10 暂无此入口。[查看设置方法与兼容范围 →](./docs/wallpapers.md)
+
 ## 项目与维护
 
 [维护手册](./docs/maintenance.md) · [自动检查](https://github.com/19230312290/dsh-singinglab/actions) · [最近的改动](https://github.com/19230312290/dsh-singinglab/commits/main/)

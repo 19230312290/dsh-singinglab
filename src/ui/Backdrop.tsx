@@ -4,6 +4,7 @@ import { api, type SongDetail } from './api';
 import type { SceneSpec } from './scene';
 import { SceneView } from './SceneView';
 import { Lyrics } from './Lyrics';
+import { SceneButton, useWalls, WallSurface } from './Wallpapers';
 import { Icon } from './icons';
 import { biliName, biliSource, localMedia, mediaStore, playerUrl, songVideo, videoOffset, type SceneMedia } from './media';
 import { backdropStyle } from './backdropStyle';
@@ -150,7 +151,7 @@ export function Backdrop({ active, song, spec, settings, close }: Props) {
       {media.lyrics && <div className="sl-glass sl-custom-text"><Lyrics song={song} variant="glass" /></div>}
       {media.kind === 'bili' && <BiliTools key={'tools-' + media.name} media={media}
         disabled={saving || settings} toggleDanmaku={toggleDanmaku} />}
-    </div> : spec ? <SceneView spec={spec} song={song} /> : <div className="sl-scene sl-scene-missing" />}
+    </div> : spec ? <SceneView spec={spec} song={song} /> : <div className="sl-scene sl-scene-missing"><WallSurface area="player" /></div>}
     {song && ready && settings && !saving && <DisplayDialog song={song} spec={spec} initial={media} close={close} apply={next => {
       setFailed(false); setMedia(next); close();
     }} />}
@@ -181,12 +182,14 @@ function VideoTiming({ media, update }: { media: SceneMedia; update: (m: SceneMe
   </div>;
 }
 
-const modes = { scene: '内置场景', local: '图片 / MV', bili: 'B 站视频' };
+const modes = { scene: '场景壁纸', local: '图片 / MV', bili: 'B 站视频' };
 type Mode = keyof typeof modes;
 
 function DisplayDialog({ song, spec, initial, close, apply }: {
   song: SongDetail; spec: SceneSpec | null; initial: SceneMedia | null; close: () => void; apply: (media: SceneMedia | null) => void;
 }) {
+  const { pair, scans } = useWalls();
+  const wallpaper = scans.get(pair.player.dir)?.items.find(p => p.id === pair.player.id);
   const dialog = useRef<HTMLDialogElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const original = songVideo(song);
@@ -232,7 +235,7 @@ function DisplayDialog({ song, spec, initial, close, apply }: {
     setBusy('正在保存…'); setError('');
     try {
       await mediaStore(song.id, next);
-      engine.notify(next ? '已为这首歌保存' + (next.kind === 'bili' ? ' B 站视频' : next.kind === 'image' ? '背景图片' : '本地 MV') : '已恢复内置场景');
+      engine.notify(next ? '已为这首歌保存' + (next.kind === 'bili' ? ' B 站视频' : next.kind === 'image' ? '背景图片' : '本地 MV') : '已切回场景壁纸');
       apply(next);
     } catch { setError('画面没能保存。请检查本机存储空间，或换个小一点的文件重试。'); }
     finally { setBusy(''); }
@@ -252,6 +255,7 @@ function DisplayDialog({ song, spec, initial, close, apply }: {
     <style>{backdropStyle}</style>
     <div className="sl-visual-head">
       <div className="sl-modal-title">播放画面</div>
+      <SceneButton area="player" before={close} disabled={!!busy} />
       <span>当前 · {initial?.kind === 'image' ? '背景图片' : initial?.kind === 'video' ? '本地 MV' : modes[savedMode]}</span>
       <button className="sl-ctl" disabled={!!busy} onClick={close} aria-label="关闭"><Icon name="close" size={18} /></button>
     </div>
@@ -262,7 +266,8 @@ function DisplayDialog({ song, spec, initial, close, apply }: {
           {modes[tab]}
         </button>)}</div>
       <div className="sl-visual-frame">
-        {mode === 'scene' && (spec
+        {mode === 'scene' && (wallpaper ? (wallpaper.preview
+          ? <img src={wallpaper.preview} alt={wallpaper.title + ' · 静态预览'} /> : <span>{wallpaper.title}</span>) : spec
           ? <img src={api.assetUrl(spec.image)} alt="内置场景预览" />
           : <span>暂时无法预览内置场景</span>)}
         {mode === 'local' && (!local
@@ -286,7 +291,7 @@ function DisplayDialog({ song, spec, initial, close, apply }: {
         {dragging && <div className="sl-visual-over">松开以预览图片或 MV</div>}
       </div>
       {mode === 'scene' && <div className="sl-modal-sub">{initial
-        ? '应用后将恢复内置场景，原文件会保留。' : '场景跟随昼夜主题切换，歌词显示在窗边。'}</div>}
+        ? '应用后退出当前图片或 MV，原文件会保留。' : wallpaper ? '当前壁纸 · ' + wallpaper.title : '场景跟随昼夜主题切换，歌词显示在窗边。'}</div>}
       {mode === 'local' && <>
         <input ref={picker} type="file" hidden accept="image/*,video/*,.mp4,.webm,.mov,.m4v"
           onChange={e => { if (e.target.files) void select(e.target.files); e.target.value = ''; }} />
