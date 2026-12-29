@@ -77,3 +77,25 @@ class WorkerModelTest(unittest.TestCase):
         self.path.unlink()
         with self.assertRaises(RuntimeError):
             worker.voice(self.cfg)
+
+    def test_only_completed_cuda_switches_count_toward_collection(self):
+        self.vc.config = SimpleNamespace(device="cuda:0")
+        with patch("gc.collect") as collect:
+            worker.voice(self.cfg)
+            for _ in range(5):
+                worker.voice(self.cfg)
+            self.replace(b"bad")
+            with self.assertRaises(ValueError):
+                worker.voice(self.cfg)
+            for i in range(1, 8):
+                self.replace(f"{i:03}".encode())
+                worker.voice(self.cfg)
+                self.assertEqual(collect.call_count, i // 3)
+
+    def test_cpu_switches_do_not_pause_for_collection(self):
+        self.vc.config = SimpleNamespace(device="cpu")
+        with patch("gc.collect") as collect:
+            for i in range(7):
+                self.replace(f"{i:03}".encode())
+                worker.voice(self.cfg)
+            collect.assert_not_called()
