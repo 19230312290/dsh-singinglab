@@ -39,7 +39,7 @@ import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { Bili, guessTitle, parseVideoRef } from './bili';
 import { Covers } from './covers';
-import { EditWorker, b64, editDir, hasEdit, readEditState, readNpy, writeEditState, type EditOp } from './editor';
+import { EditWorker, b64, editDir, hasEdit, readEditState, readNpy, type EditOp } from './editor';
 import { Learner } from './learner';
 import type { RecipeChoice } from './recipe';
 import { loadCatalog } from './shelf';
@@ -297,8 +297,8 @@ export function apply(ctx: HostContext): void {
       if (!raw) throw new Error('这首的音高读不到');
       const k = Math.max(-24, Math.min(24, Math.round(key)));
       const { vocalEdits } = await editVoices({ focusRate: rt.focusRate }, rt.managed, ops, (plan ?? raw).length);
-      const out = await worker.call(rt, { cmd: 'save', dir: edit, cfg: rt.cfg, f0: b64(compose(raw, plan, ops)), key: k, voiceFocus: state.voiceFocus, vocalEdits });
-      await writeEditState(dir, { ...state, key: k, ops });
+      const out = await worker.call(rt, { cmd: 'saveEdit', dir: edit, cfg: rt.cfg, f0: b64(compose(raw, plan, ops)),
+        editState: { ...state, key: k, ops }, vocalEdits });
       pushCommand({ type: 'edited', songId: id });
       return { sec: out.sec };
     },
@@ -379,8 +379,8 @@ export function apply(ctx: HostContext): void {
     const { override, vocalEdits } = await editVoices(body, rt.managed, ops, framesOf(f0));
     const render = async (dest: string) => {
       const cfg = dest === dir ? rt.cfg : join(dest, 'recipe.json');
-      const out = await worker.call(rt, { cmd: 'save', dir: editDir(dest), cfg, override, f0, key, voiceFocus, vocalEdits });
-      await writeEditState(dest, { ...state, key, voiceFocus, ops });
+      const out = await worker.call(rt, { cmd: 'saveEdit', dir: editDir(dest), cfg, override, f0,
+        editState: { ...state, key, voiceFocus, ops }, vocalEdits });
       return { sec: out.sec, editedAt: out.editedAt };
     };
     if (body.newVersion && !override) throw new Error('请重新选择要新学的角色');

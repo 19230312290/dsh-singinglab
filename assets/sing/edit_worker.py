@@ -290,12 +290,16 @@ def mix_target(song_dir: Path) -> Path:
 
 
 def publish_mix(target: Path, audio: Path, metadata: dict) -> None:
-    """先暂存所有新文件。最后替换 MP3，Windows 占用或写入失败时恢复旧的角色和歌曲资料。"""
+    """最后替换 MP3。写入失败时一起撤回歌曲资料、角色配方和修音记录。"""
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".singinglab-save-") as folder:
         stage = Path(folder)
         shutil.copyfile(audio, stage / "mix.mp3")
+        created = set()
         for dest, data in metadata.items():
-            shutil.copyfile(dest, stage / ("old-" + dest.name))
+            if dest == target.parent / "edit" / "edit.json" and stamp(dest) is None:
+                created.add(dest)
+            else:
+                shutil.copyfile(dest, stage / ("old-" + dest.name))
             (stage / dest.name).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         changed = []
         try:
@@ -305,11 +309,15 @@ def publish_mix(target: Path, audio: Path, metadata: dict) -> None:
             (stage / "mix.mp3").replace(target)
         except OSError:
             for dest in reversed(changed):
-                (stage / ("old-" + dest.name)).replace(dest)
+                if dest in created:
+                    dest.unlink()  # 本次首次写入，原本没有修音记录
+                else:
+                    (stage / ("old-" + dest.name)).replace(dest)
             raise
 
 
-def save(d: Path, cfg_path: str, f0: np.ndarray, key: int, focus=None, override=None, vocal_edits=None) -> dict:
+def save(d: Path, cfg_path: str, f0: np.ndarray, key: int, focus=None, override=None, vocal_edits=None,
+         edit_state=None) -> dict:
     """整首重新转她的声音，和试听用的同一份伴奏（已经移好调、按学歌时的音量混好和声）混在一起。
     中间文件放本机临时目录：歌库常在 Windows 盘上（WSL 里读写很慢）"""
     recipe = edit_config(cfg_path, override)
@@ -320,6 +328,8 @@ def save(d: Path, cfg_path: str, f0: np.ndarray, key: int, focus=None, override=
     target = mix_target(song_dir)
     song_file = song_dir / "song.json"
     tracked = [target, song_file, d / "dry.flac", Path(cfg_path)]
+    if edit_state is not None:
+        tracked.append(d / "edit.json")
     original = [stamp(p) for p in tracked]
     song = json.loads(song_file.read_text(encoding="utf-8-sig"))
     t = time.time()
@@ -338,6 +348,8 @@ def save(d: Path, cfg_path: str, f0: np.ndarray, key: int, focus=None, override=
     if override:
         recipe["voiceFocus"] = cfg["voiceFocus"]
         metadata[Path(cfg_path)] = recipe
+    if edit_state is not None:
+        metadata[d / "edit.json"] = edit_state
     with tempfile.TemporaryDirectory(prefix="singinglab-save-") as folder:
         work = Path(folder)
         backing = _get_acc(d, P.backing_shift(int(key)), cfg["voiceFocus"])
@@ -373,6 +385,14 @@ def handle(msg: dict) -> dict:
         return accomp(d, int(msg.get("key", 0)), msg.get("voiceFocus", False))
     if cmd == "phrase":
         return phrase(d, msg["cfg"], float(msg["start"]), float(msg["end"]), f0_of(msg["f0"]), int(msg.get("key", 0)), msg.get("voiceFocus"), msg.get("override"), msg.get("vocalEdits"), msg.get("vocalOnly") is True)
+    if cmd == "saveEdit":
+        # 独立命令让旧进程在写入前拒绝请求，避免忽略修音记录却返回保存成功。
+        state = msg.get("editState")
+        if (not isinstance(state, dict) or state.get("format") != 1 or not isinstance(state.get("ops"), list)
+                or type(state.get("key")) is not int or not isinstance(state.get("voiceFocus"), bool)):
+            raise ValueError("修音记录不完整，请重新打开这首歌")
+        return save(d, msg["cfg"], f0_of(msg["f0"]), state["key"], state["voiceFocus"],
+                    msg.get("override"), msg.get("vocalEdits"), state)
     if cmd == "save":
         return save(d, msg["cfg"], f0_of(msg["f0"]), int(msg.get("key", 0)), msg.get("voiceFocus"), msg.get("override"), msg.get("vocalEdits"))
     raise RuntimeError(f"不认识的命令 {cmd}")

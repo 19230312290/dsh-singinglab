@@ -7,7 +7,7 @@
  */
 
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { readFile, stat, writeFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { VocalEdit } from './vocalEdits';
@@ -137,10 +137,6 @@ export async function hasEdit(songDir: string): Promise<boolean> {
 export async function readEditState(songDir: string): Promise<EditState> {
   const raw = JSON.parse((await readFile(join(editDir(songDir), 'edit.json'), 'utf8')).replace(/^﻿/, ''));
   return { format: 1, autoKey: Number(raw.autoKey) || 0, key: Number(raw.key ?? raw.autoKey) || 0, keyScores: raw.keyScores, voiceFocus: raw.voiceFocus === true, ops: Array.isArray(raw.ops) ? raw.ops : [] };
-}
-
-export async function writeEditState(songDir: string, state: EditState): Promise<void> {
-  await writeFile(join(editDir(songDir), 'edit.json'), JSON.stringify(state));
 }
 
 /** 读 numpy 的 .npy（一维 float32/float64），转成 float32 */
