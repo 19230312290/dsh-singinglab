@@ -19,6 +19,7 @@ phrase / save 可另传 vocalEdits，所有 a、b 都用全曲的绝对帧。phr
 """
 
 import base64
+import hashlib
 import json
 import os
 import shutil
@@ -82,12 +83,32 @@ def applio(cfg: dict):
     return _applio["core"]
 
 
+def model_digest(path: Path) -> bytes:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").digest()
+
+
 def voice(cfg: dict):
     if not Path(cfg["rvcModel"]).is_file():
         raise RuntimeError("原角色的模型已移动，请在修音页重新选择声音")
     core = applio(cfg)
     vc = core.import_voice_converter()
-    vc.get_vc(cfg["rvcModel"], 0)  # 同一个模型不会重复加载
+    # 已装引擎只比较路径、修改时间和大小。原位覆盖可能三者都不变。
+    path = Path(cfg["rvcModel"])
+    digest = model_digest(path)
+    if getattr(vc, "_singinglab_digest", None) != digest:
+        vc.loaded_model_key = None
+    previous = vc.net_g
+    try:
+        vc.get_vc(cfg["rvcModel"], 0)
+        if vc.net_g is not previous and model_digest(path) != digest:
+            raise RuntimeError("加载期间角色模型发生变化，请重新试听")
+    except Exception:
+        # 下次必须重新加载，即使坏文件已经被原样换回。
+        vc.loaded_model_key = None
+        vc._singinglab_digest = None
+        raise
+    vc._singinglab_digest = digest
     if not vc.hubert_model:
         vc.load_hubert("contentvec", None)
         vc.last_embedder_model = "contentvec"
