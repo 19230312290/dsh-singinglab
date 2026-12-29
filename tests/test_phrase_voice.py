@@ -54,6 +54,34 @@ class PhraseVoiceTest(unittest.TestCase):
         np.testing.assert_allclose(x[HOP // 2::HOP], [-SCALE, SCALE, -SCALE], atol=1e-5)
         self.assertLessEqual(np.max(np.abs(x)), SCALE + 1e-6)
 
+    def test_switch_does_not_rebalance_unselected_phrases(self):
+        # 模拟一首由轻到响的歌。切开后分别算响度，会让前一句变响、后一句变轻。
+        wave = tone(220, 800) * np.linspace(.15, 1, 800 * HOP, dtype="f")
+
+        def source(cfg, a, b):
+            self.calls.append((cfg["voiceId"], a, b))
+            return wave[a * HOP:b * HOP] * (1 if cfg["voiceId"] == "a" else -1)
+
+        ref = self.render([], 50, 750, source)
+        for ranges in ([(210, 490)], [(50, 300)], [(400, 750)], [(75, 250), (400, 650)]):
+            with self.subTest(ranges=ranges):
+                self.calls.clear()
+                result = self.render([dict(a=a, b=b, **self.other) for a, b in ranges], 50, 750, source)
+                outside = np.ones(len(ref), dtype=bool)
+                for a, b in ranges:
+                    lo, hi = (a - 50) * HOP, (b - 50) * HOP
+                    outside[max(0, lo - SEAM):hi + SEAM] = False
+                    self.assertLess(np.dot(result[lo + SEAM:hi - SEAM], ref[lo + SEAM:hi - SEAM]), 0)
+                np.testing.assert_array_equal(result[outside], ref[outside])
+                self.assertEqual([c for c in self.calls if c[0] == "a"], [("a", 50, 750)])
+
+    def test_complete_switch_skips_original_and_partial_switch_limits_guest_context(self):
+        self.render([dict(a=0, b=300, **self.other)], 0, 300)
+        self.assertEqual([cfg["voiceId"] for cfg, _, _ in self.calls], ["b"])
+        self.calls.clear()
+        self.render([dict(a=111, b=181, **self.other)], 0, 300)
+        self.assertEqual([(a, b) for cfg, a, b in self.calls if cfg["voiceId"] == "b"], [(51, 241)])
+
     def test_gain_overrides_are_local_last_wins_and_do_not_resynthesize(self):
         dry = self.render([], 20, 120)
         self.calls.clear()
