@@ -5,6 +5,7 @@
 
 import { biliStyle } from './biliStyle';
 import { versionsStyle } from './versionsStyle';
+import { collectionStyle } from './collectionStyle';
 
 export const CSS = `
 ${biliStyle}
@@ -752,4 +753,5 @@ body:has(.sl-view-now .sl-mv-tools):has(.sl-view-now .sl-pill) .sl-toast { top: 
 .sl-ed-actions button:disabled { opacity: .35; }
 .sl-ed-empty { flex: 1; display: grid; place-content: center; justify-items: center; gap: 14px; color: #b9c6dc; font-size: 14px; }
 ${versionsStyle}
+${collectionStyle}
 `;

@@ -6,6 +6,7 @@
 
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { api } from './api';
+import { namedSong } from '../collections';
 import { dockSong, getEngine } from './engine';
 import { Icon } from './icons';
 
@@ -36,7 +37,8 @@ function readCollapsed(): boolean {
 export function Dock({ onOpen }: { onOpen: () => void }) {
   const engine = getEngine();
   const s = useSyncExternalStore(engine.subscribe, engine.getState);
-  const song = dockSong(s);
+  const current = dockSong(s);
+  const song = current && namedSong(current, s.collections);
   const [coverOk, setCoverOk] = useState(true);
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const [pos, setPos] = useState<Pos | null>(readPos);

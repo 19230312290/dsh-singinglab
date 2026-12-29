@@ -252,9 +252,9 @@ export function openEditorVersion(from: string, to: string) {
   if (engine.state.editing !== from) return;
   if (engine.state.current?.id === from) {
     const at = engine.time;
-    const queue = [...engine.state.queue];
-    if (!queue.includes(to)) queue.splice(engine.state.index + 1, 0, to);
-    void engine.playSong(to, queue);
+    // 只插入新增的角色，保留文件夹原顺序与当前随机顺序。
+    if (!engine.state.queue.includes(to)) engine.playNext(to);
+    engine.jump(to);
     engine.seek(at);
   }
   engine.openEditor(to);

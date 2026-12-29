@@ -1,5 +1,6 @@
 import type { SongDetail, SongSummary } from '../library';
 import type { Job } from '../learner';
+import type { Collections } from '../collections';
 
 export type { Job } from '../learner';
 
@@ -66,7 +67,8 @@ async function get<T>(path: string): Promise<T> {
 }
 
 export const api = {
-  library: () => get<{ songs: SongSummary[] }>('library').then((r) => r.songs),
+  library: () => get<{ songs: SongSummary[]; collections?: Collections; collectionWarning?: string; collectionLocked?: boolean }>('library'),
+  saveCollections: (collections: Collections) => post<{ collections: Collections }>('collections', { collections }).then(r => r.collections),
   song: (id: string) => get<{ song: SongDetail }>(`song?id=${encodeURIComponent(id)}`).then((r) => r.song),
   audioUrl: (id: string) => `${BASE}/audio?id=${encodeURIComponent(id)}`,
   coverUrl: (id: string) => `${BASE}/cover?id=${encodeURIComponent(id)}`,

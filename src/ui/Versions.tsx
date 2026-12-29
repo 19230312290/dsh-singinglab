@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { songPage, type SongGroup, type SongSource } from '../songGroups';
+import type { AlbumGroup } from '../collections';
 import { api, type Hit, type SongSummary } from './api';
 import { Icon } from './icons';
 
@@ -28,8 +29,9 @@ function sourceInfo(song: SongSummary) {
   return [song.who && 'UP ' + song.who, song.bvid ? song.bvid + ' · P' + songPage(song) : song.alias || song.id, duration(song.durationSec)].filter(Boolean).join(' · ');
 }
 
-export function Versions({ group, source, currentId, playing, onRoot, onBack, onSource, onPlay, onLearn }: {
-  group: SongGroup; source?: SongSource; currentId?: string; playing: boolean;
+export function Versions({ group, source, currentId, playing, onRoot, onBack, onSource, onPlay, onLearn, versions, collectionName, onRename, renameDisabled }: {
+  versions: Record<string, string>; collectionName: string; renameDisabled: boolean; onRename: (song: SongSummary) => void;
+  group: AlbumGroup; source?: SongSource; currentId?: string; playing: boolean;
   onRoot: () => void; onBack: () => void; onSource: (src: SongSource) => void;
   onPlay: (song: SongSummary) => void; onLearn: (hit: Hit) => void;
 }) {
@@ -37,7 +39,7 @@ export function Versions({ group, source, currentId, playing, onRoot, onBack, on
   return <section className="sl-versions">
     <nav aria-label="歌库导航" className="sl-trail">
       <button className="sl-btn" onClick={onBack}><Icon name="down" size={17} />{source ? '返回翻唱来源' : '返回歌库'}</button>
-      {source && <button onClick={onRoot}>全部歌曲</button>}
+      {source && <button onClick={onRoot}>{collectionName}</button>}
     </nav>
     <div className="sl-record">
       <div className="sl-card-cover"><Cover song={base || group.versions[0]} /></div>
@@ -51,7 +53,7 @@ export function Versions({ group, source, currentId, playing, onRoot, onBack, on
     <div className="sl-versions-head">
       <h3>{source ? '角色版本' : '翻唱来源'}</h3>
       {base?.bvid && <button className="sl-btn sl-btn-primary" onClick={() => onLearn({
-        bvid: base.bvid!, page: songPage(base), title: base.sourceTitle || base.title, guess: group.title,
+        bvid: base.bvid!, page: songPage(base), title: base.sourceTitle || base.title, guess: group.original,
         up: base.who, durationSec: base.durationSec, cover: '', views: 0,
       })}><span aria-hidden="true">＋</span> 新学角色</button>}
     </div>
@@ -74,12 +76,16 @@ export function Versions({ group, source, currentId, playing, onRoot, onBack, on
         const ambiguous = source.versions.filter(x => (x.voice || x.voiceId || '未标注角色') === label).length > 1;
         const detail = [ambiguous && (song.voiceId || ('版本 ' + (i + 1))), song.vocalRoute === 'acapella' && '清唱',
           song.hasLyrics ? '有歌词' : '无歌词', song.learnedAt > 0 && new Date(song.learnedAt).toLocaleDateString('zh-CN')].filter(Boolean);
-        return <button key={song.id} className={'sl-version-row' + (selected ? ' is-current' : '')}
-          title={label + ' · ' + song.id} onClick={() => onPlay(song)}>
-          <span className="sl-version-play"><Icon name={selected && playing ? 'disc' : 'play'} size={19} /></span>
-          <div className="sl-version-info"><strong>{label}</strong><span>{detail.join(' · ')}</span></div>
-          <span className="sl-version-count">{selected && playing ? '播放中' : duration(song.durationSec)}</span>
-        </button>;
+        const name = versions['v:' + song.id];
+        return <div className="sl-version-tools" key={song.id}>
+          <button className={'sl-version-row' + (selected ? ' is-current' : '')}
+            title={[name, label, song.id].filter(Boolean).join(' · ')} onClick={() => onPlay(song)}>
+            <span className="sl-version-play"><Icon name={selected && playing ? 'disc' : 'play'} size={19} /></span>
+            <div className="sl-version-info"><strong>{name || label}</strong><span>{name && label + ' · '}{detail.join(' · ')}</span></div>
+            <span className="sl-version-count">{selected && playing ? '播放中' : duration(song.durationSec)}</span>
+          </button>
+          <button className="sl-version-rename" disabled={renameDisabled} onClick={() => onRename(song)}>版本改名</button>
+        </div>;
       })}
     </div>
   </section>;
