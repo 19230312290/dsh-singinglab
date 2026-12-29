@@ -19,6 +19,7 @@ phrase / save 可另传 vocalEdits，所有 a、b 都用全曲的绝对帧。phr
 """
 
 import base64
+import gc
 import hashlib
 import json
 import os
@@ -44,6 +45,7 @@ SR16 = 16000
 HOP = 160            # 10 ms
 PAD = 0.6            # 渲染一句时前后多带的秒数：RVC 需要一点上下文，边上才不发虚
 VOICE_RMS_DB = -17.0  # 试听时她的音量（有声部分的 RMS）；整首保存走 loudnorm，和学歌时一样
+COLLECT_AFTER_SWAPS = 3  # 限制旧模型累积，同时避免每次换人都做全量回收
 
 _applio = {"dir": None, "core": None}
 _plan = {"f0": None}
@@ -109,6 +111,16 @@ def voice(cfg: dict):
         vc._singinglab_digest = None
         raise
     vc._singinglab_digest = digest
+    if previous is not None and vc.net_g is not previous:
+        del previous
+        # CUDA 张量可能仍被循环引用。只在实际换模型后计数，命中缓存和首次加载不等待。
+        device = getattr(getattr(vc, "config", None), "device", "")
+        if str(device).split(":")[0] == "cuda":
+            count = getattr(vc, "_singinglab_swaps", 0) + 1
+            if count >= COLLECT_AFTER_SWAPS:
+                gc.collect()
+                count = 0
+            vc._singinglab_swaps = count
     if not vc.hubert_model:
         vc.load_hubert("contentvec", None)
         vc.last_embedder_model = "contentvec"
