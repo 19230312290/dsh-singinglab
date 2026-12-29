@@ -24,11 +24,11 @@ interface Pending { resolve(v: any): void; reject(e: Error): void; timer: NodeJS
 export class EditWorker {
   private child: ChildProcessWithoutNullStreams | null = null;
   private python = '';
+  private disposed = false;
   private pending = new Map<number, Pending>();
   private nextId = 1;
   private idle: NodeJS.Timeout | null = null;
   private queue: Promise<unknown> = Promise.resolve();
-  private stderr = '';
 
   constructor(private readonly script: string) {}
 
@@ -43,22 +43,44 @@ export class EditWorker {
   }
 
   close(): void {
+    this.disposed = true;
+    this.stopChild();
+  }
+
+  private stopChild(): void {
+    const child = this.child;
+    if (child) {
+      this.failed(child, new Error('修音进程已关闭'));
+      child.kill();
+    }
     if (this.idle) clearTimeout(this.idle);
-    this.child?.kill();
+  }
+
+  private failed(child: ChildProcessWithoutNullStreams, error: Error): void {
+    // 切换解释器或超时后，上一进程的退出消息可能晚于下一次启动。
+    if (this.child !== child) return;
     this.child = null;
+    for (const [id, p] of this.pending) {
+      this.pending.delete(id);
+      clearTimeout(p.timer);
+      p.reject(error);
+    }
   }
 
   private start(rt: WorkerRuntime): ChildProcessWithoutNullStreams {
+    if (this.disposed) throw new Error('修音进程已关闭');
     if (this.child && this.python === rt.python) return this.child;
-    this.close();
+    this.stopChild();
     const child = spawn(rt.python, [this.script], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: { ...rt.env, PYTHONUNBUFFERED: '1' } });
     this.child = child;
     this.python = rt.python;
-    this.stderr = '';
-    child.stderr.setEncoding('utf8').on('data', (c: string) => { this.stderr = (this.stderr + c).slice(-2000); });
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', (c: string) => { stderr = (stderr + c).slice(-2000); });
     createInterface({ input: child.stdout }).on('line', (line) => {
+      if (this.child !== child) return;
       let reply: any;
       try { reply = JSON.parse(line); } catch { return; }
+      if (!reply || typeof reply !== 'object') return;
       const p = this.pending.get(reply.id);
       if (!p) return;
       this.pending.delete(reply.id);
@@ -67,15 +89,16 @@ export class EditWorker {
       else p.reject(new Error(reply.error ?? '修音进程出错了'));
     });
     child.on('exit', (code) => {
-      if (this.child === child) this.child = null;
-      const tail = this.stderr.trim().split('\n').slice(-3).join(' ');
-      for (const [id, p] of this.pending) {
-        clearTimeout(p.timer);
-        p.reject(new Error(`修音进程退出了（${code}）${tail ? `：${tail.slice(-300)}` : ''}`));
-        this.pending.delete(id);
-      }
+      const tail = stderr.trim().split('\n').slice(-3).join(' ');
+      this.failed(child, new Error(`修音进程退出了（${code}）${tail ? `：${tail.slice(-300)}` : ''}`));
     });
-    child.on('error', () => { /* exit 里统一报 */ });
+    // 找不到解释器时 Node 只保证发出 error，不一定会发出 exit。
+    child.on('error', () => this.failed(child, new Error('修音进程无法启动，请检查引擎安装和 Python 路径')));
+    child.stdin.on('error', () => {
+      if (this.child !== child) return;
+      this.failed(child, new Error('无法连接修音进程，请重新试听'));
+      child.kill();
+    });
     return child;
   }
 
@@ -87,7 +110,7 @@ export class EditWorker {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error('修音进程太久没回话'));
-        this.close();
+        this.stopChild();
       }, CALL_TIMEOUT_MS);
       this.pending.set(id, {
         resolve: (v) => { this.armIdle(); resolve(v); },
@@ -100,7 +123,7 @@ export class EditWorker {
 
   private armIdle(): void {
     if (this.idle) clearTimeout(this.idle);
-    this.idle = setTimeout(() => this.close(), IDLE_MS);
+    this.idle = setTimeout(() => this.stopChild(), IDLE_MS);
     this.idle.unref?.();
   }
 }
