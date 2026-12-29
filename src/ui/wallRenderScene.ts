@@ -14,6 +14,21 @@ window.addEventListener('message', event => {
   const fail = (err: unknown) => {
     port.postMessage({ error: err instanceof Error ? err.message : '场景渲染失败' });
   };
+  // WebWallGL sizes its drawing buffer inside the render loop. A paused
+  // scene otherwise stretches the banner's last buffer across the full page.
+  let redraw = 0;
+  const paintPaused = () => {
+    if (!scene || !ready || !current.paused || !scene.paused || document.hidden) return;
+    scene.resume(); // controls() has already muted paused scenes
+    const finish = () => {
+      redraw = 0;
+      if (!scene || !current.paused) return;
+      if (scene.stats.running || document.hidden) scene.pause();
+      else redraw = requestAnimationFrame(finish);
+    };
+    redraw = requestAnimationFrame(finish);
+  };
+  window.addEventListener('resize', paintPaused);
   const update = (next: SceneControls, prev?: SceneControls) => {
     if (!scene) return;
     if (next.fit !== prev?.fit) scene.setFit(next.fit);
@@ -40,12 +55,18 @@ window.addEventListener('message', event => {
         if (inside) scene?.pushPointer(x, y, buttons);
         else scene?.pointerLeave();
       } else {
-        if (ready) update(data, current);
+        const previous = current;
         current = data;
+        if (ready) {
+          update(current, previous);
+          if (current.fit !== previous.fit) paintPaused();
+        }
       }
     } catch (err) { fail(err); }
   };
   window.addEventListener('pagehide', () => {
+    cancelAnimationFrame(redraw);
+    window.removeEventListener('resize', paintPaused);
     port.close();
     scene?.destroy({ releasePkgCache: true });
     scene = undefined;

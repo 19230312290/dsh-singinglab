@@ -1,16 +1,18 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Icon } from './icons';
-import { WallpaperView } from './WallpaperView';
+import { WallStage } from './WallStage';
+import { needsWall } from './wallHandoff';
 import { WallPanel } from './WallPanel';
 import { wallStyle } from './wallStyle';
 import { areas, decodeWalls, preferences, scanWalls, type WallArea, type WallCatalogue,
-  type WallChoice, type WallPair, type WallStatus } from './wallSettings';
+  type WallPair, type WallStatus } from './wallSettings';
 
 type Scan = WallCatalogue & { busy?: boolean; error?: string; revision: number };
 type Edit = { area: WallArea; draft: WallPair };
 type Report = WallStatus & { id: string };
 interface Context {
   loading: boolean;
+  mount: (area: WallArea, element: HTMLElement | null) => void;
   pair: WallPair;
   visible: WallArea;
   scans: Map<string, Scan>;
@@ -22,6 +24,10 @@ const Walls = createContext<Context | null>(null);
 export const useWalls = () => useContext(Walls)!;
 
 export function WallProvider({ visible, children }: { visible: WallArea; children: React.ReactNode }) {
+  const [slots, setSlots] = useState<Partial<Record<WallArea, HTMLElement | null>>>({});
+  const mount = useCallback((area: WallArea, element: HTMLElement | null) => {
+    setSlots(prev => ({ ...prev, [area]: element }));
+  }, []);
   const [saved, setSaved] = useState(() => decodeWalls(null));
   const [revision, setRevision] = useState<number>();
   const [failure, setFailure] = useState('');
@@ -76,8 +82,9 @@ export function WallProvider({ visible, children }: { visible: WallArea; childre
     for (const [dir, ctrl] of requests.current) if (!keep.has(dir)) ctrl.abort();
     setScans(old => new Map([...old].filter(([dir]) => keep.has(dir))));
   };
-  return <Walls.Provider value={{ pair, visible, scans, open, report, reports, loading: revision === undefined && !failure }}>
+  return <Walls.Provider value={{ pair, visible, scans, open, report, reports, mount, loading: revision === undefined && !failure }}>
     <style>{wallStyle}</style>
+    <WallStage area={visible} anchor={slots[visible]} choice={pair[visible]} scan={scans.get(pair[visible].dir)} report={report} />
     {children}
     {edit && <WallPanel failure={failure} initial={edit.area} pair={pair} scans={scans} reports={reports} visible={visible}
       update={draft => setEdit({ ...edit, draft })} close={close} scan={scan} />}
@@ -95,38 +102,22 @@ export function SceneButton({ area, before, disabled }: { area: WallArea; before
   </button>;
 }
 
-export function WallSurface({ area }: { area: WallArea }) {
-  const { pair, visible, scans, report } = useWalls();
+// A slot supplies geometry only. The renderer belongs to the provider, so
+// changing page, song or crop never reparents a live sandboxed iframe.
+export function useWallBackground(area: WallArea) {
+  const { pair, scans, reports, loading } = useWalls();
   const choice = pair[area];
-  const scan = scans.get(choice.dir);
-  const project = choice.id ? scan?.items.find(x => x.id === choice.id) : undefined;
-  if (!project || visible !== area) return null;
-  return <Layer key={project.id + ':' + scan?.revision} area={area} choice={choice} project={project} report={report} />;
+  return needsWall(loading, choice, scans.get(choice.dir), reports[area]);
 }
 
-function Layer({ area, choice, project, report }: {
-  area: WallArea; choice: WallChoice; project: WallCatalogue['items'][number]; report: Context['report'];
-}) {
-  const box = useRef<HTMLDivElement>(null);
-  const [active, setActive] = useState(false);
-  const [status, setStatus] = useState<WallStatus>({ mode: 'loading' });
-  const settings = useMemo(() => ({ ...choice, project }), [choice, project]);
-  useEffect(() => {
-    let seen = true;
-    const check = () => setActive(seen && !document.hidden);
-    const observer = new IntersectionObserver(([entry]) => { seen = entry.isIntersecting; check(); });
-    observer.observe(box.current!);
-    document.addEventListener('visibilitychange', check);
-    return () => {
-      document.removeEventListener('visibilitychange', check);
-      observer.disconnect();
-    };
-  }, []);
-  useEffect(() => {
-    report(area, { id: project.id, ...status });
-    return () => report(area);
-  }, [area, project.id, report, status]);
-  return <div className="sl-wall-surface" ref={box} aria-hidden data-render={status.mode}>
-    <WallpaperView settings={settings} active={active} onStatus={setStatus} />
-  </div>;
+export function WallSurface({ area }: { area: WallArea }) {
+  const { mount, pair } = useWalls();
+  const custom = useWallBackground(area);
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    mount(area, ref.current);
+    return () => mount(area, null);
+  }, [mount, area]);
+  return <div ref={ref} aria-hidden className="sl-wall-anchor" data-custom={custom || undefined}
+    data-selected={!!pair[area].id || undefined} />;
 }
