@@ -39,7 +39,7 @@ import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { Bili, guessTitle, parseVideoRef } from './bili';
 import { Covers } from './covers';
-import { EditWorker, b64, editDir, hasEdit, readEditState, readNpy, type EditOp } from './editor';
+import { EditWorker, b64, checkPitch, editDir, hasEdit, readEditState, readEditTracks, type EditOp } from './editor';
 import { Learner } from './learner';
 import type { RecipeChoice } from './recipe';
 import { loadCatalog } from './shelf';
@@ -272,9 +272,9 @@ export function apply(ctx: HostContext): void {
     };
   };
   const framesOf = (f0: string) => {
-    const bytes = Buffer.from(f0, 'base64').byteLength;
-    if (!bytes || bytes % 4 !== 0) throw new EditInputError('音高数据不完整，请重新打开修音页');
-    return bytes / 4;
+    const buf = Buffer.from(f0, 'base64');
+    if (!buf.length || buf.length % 4 !== 0) throw new EditInputError('音高数据不完整，请重新打开修音页');
+    return checkPitch(new Float32Array(buf.buffer, buf.byteOffset, buf.length / 4)).length;
   };
   /** 学歌每一步的分轨（按流水线的顺序）；以前学的歌可能只有其中几轨 */
   const STEMS: Array<[string, string, string]> = [
@@ -286,18 +286,17 @@ export function apply(ctx: HostContext): void {
   // 大肥鱼修音用：和修音页同一份数据、同一个常驻进程
   runtime.pitch = {
     async open(id) {
-      const { dir, edit } = await editable(id);
-      const [raw, plan, state, song] = await Promise.all([readNpy(join(edit, 'raw.npy')), readNpy(join(edit, 'plan.npy')), readEditState(dir), lyrics.detail(id)]);
-      if (!raw || !song) throw new Error('这首的音高读不到');
+      const { dir } = await editable(id);
+      const [{ raw, plan, state }, song] = await Promise.all([readEditTracks(dir), lyrics.detail(id)]);
+      if (!song) throw new Error('这首的音高读不到');
       return { song, raw, plan, state };
     },
     async save(id, ops, key) {
       const { dir, edit, rt } = await editable(id);
-      const [raw, plan, state] = await Promise.all([readNpy(join(edit, 'raw.npy')), readNpy(join(edit, 'plan.npy')), readEditState(dir)]);
-      if (!raw) throw new Error('这首的音高读不到');
+      const { raw, plan, state } = await readEditTracks(dir);
       const k = Math.max(-24, Math.min(24, Math.round(key)));
       const { vocalEdits } = await editVoices({ focusRate: rt.focusRate }, rt.managed, ops, (plan ?? raw).length);
-      const out = await worker.call(rt, { cmd: 'saveEdit', dir: edit, cfg: rt.cfg, f0: b64(compose(raw, plan, ops)),
+      const out = await worker.call(rt, { cmd: 'saveEdit', dir: edit, cfg: rt.cfg, f0: b64(checkPitch(compose(raw, plan, ops))),
         editState: { ...state, key: k, ops }, vocalEdits });
       pushCommand({ type: 'edited', songId: id });
       return { sec: out.sec };
@@ -308,9 +307,9 @@ export function apply(ctx: HostContext): void {
     const id = idOf(request);
     try {
       const { dir, edit, rt } = await editable(id);
+      // 未拆和声的旧歌可能还没有 raw.npy，由 info 在首次打开时补测。
       const info = await worker.call(rt, { cmd: 'info', dir: edit, cfg: rt.cfg });
-      const [raw, plan, state, song] = await Promise.all([readNpy(join(edit, 'raw.npy')), readNpy(join(edit, 'plan.npy')), readEditState(dir), lyrics.detail(id!)]);
-      if (!raw) return json({ ok: false, error: '没有测到的音高' }, 500);
+      const [{ raw, plan, state }, song] = await Promise.all([readEditTracks(dir), lyrics.detail(id!)]);
       // 后台先把声音模型、移好调的伴奏准备好（排在队里，第一句试听会等它）
       const voices = rt.managed ? await studio!.voices.list() : [];
       const selected = voices.find(v => v.id === song?.voiceId && v.model === rt.model)
@@ -371,12 +370,13 @@ export function apply(ctx: HostContext): void {
     const f0 = f0In(body.f0);
     if (!f0) return json({ ok: false, error: '没有音高' }, 400);
     const key = Math.max(-24, Math.min(24, Math.round(Number(body.key) || 0)));
-    const state = await readEditState(dir);
+    const frames = framesOf(f0);
+    const state = await readEditState(dir, frames);
     const voiceFocus = typeof body.voiceFocus === 'boolean' ? body.voiceFocus : state.voiceFocus;
     const song = await library.detail(body.id!);
     if (!song) throw new Error('歌曲位置已变化，请重新打开');
     const ops = body.ops === undefined ? state.ops : body.ops;
-    const { override, vocalEdits } = await editVoices(body, rt.managed, ops, framesOf(f0));
+    const { override, vocalEdits } = await editVoices(body, rt.managed, ops, frames);
     const render = async (dest: string) => {
       const cfg = dest === dir ? rt.cfg : join(dest, 'recipe.json');
       const out = await worker.call(rt, { cmd: 'saveEdit', dir: editDir(dest), cfg, override, f0,

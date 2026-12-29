@@ -35,10 +35,10 @@ export function checkEditOps(ops: EditOp[], frames: number): void {
   if (ops.length > 2000) throw new EditInputError('超过 2000 步修音记录，未能保存全部改动，请先撤销部分操作');
   for (const op of ops) {
     if (!op || typeof op.kind !== 'string') throw new EditInputError('修音记录格式不正确');
+    if (!Number.isSafeInteger(op.a) || !Number.isSafeInteger(op.b) || op.a < 0 || op.b <= op.a || op.b > frames)
+      throw new EditInputError('选段超出音轨或长度为零，请重新框选');
     if (op.kind === 'vocal') {
       if (Object.keys(op).some(k => !keys.has(k))) throw new EditInputError('人声设置含有不支持的字段');
-      if (!Number.isSafeInteger(op.a) || !Number.isSafeInteger(op.b) || op.a < 0 || op.b <= op.a || op.b > frames)
-        throw new EditInputError('人声选段超出音轨或长度为零，请重新框选');
       checkVoiceId(op.voiceId);
       for (const k of fields) {
         if (op[k] !== undefined && !inRange(op[k], k === 'gainDb' ? -12 : 0, k === 'gainDb' ? 12 : 1))
@@ -54,6 +54,16 @@ export function checkEditOps(ops: EditOp[], frames: number): void {
       if (op.drift !== undefined && !inRange(op.drift, 0, 1)) throw new EditInputError('漂移校正强度超出范围');
       if (op.scale !== undefined && (!Array.isArray(op.scale) || op.scale.length > 12 || op.scale.some(n => !Number.isInteger(n) || n < 0 || n > 11)))
         throw new EditInputError('音阶设置不正确');
+    } else if (op.kind === 'shift') {
+      // 自由拖动可超过快捷键的两八度。拒绝超出整个 MIDI 音域的移调。
+      if (!inRange(op.semitones, -127, 127)) throw new EditInputError('移调幅度无效');
+    } else if (op.kind === 'source') {
+      if (op.source !== 'raw' && op.source !== 'plan') throw new EditInputError('音高来源无效');
+    } else if (op.kind === 'draw') {
+      if (!Array.isArray(op.hz) || op.hz.length !== op.b - op.a || op.hz.some(hz => !inRange(hz, 0, 20000)))
+        throw new EditInputError('手画音高线缺失或数值无效');
+    } else if (op.kind !== 'snap' && op.kind !== 'cut' && op.kind !== 'join') {
+      throw new EditInputError('含有当前版本不支持的修音操作');
     }
   }
 }
