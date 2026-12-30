@@ -5,12 +5,31 @@ export const collectionStyle = `
 }
 .sl-folders { min-width: 0; max-width: 100%; flex: 1; }
 .sl-root .sl-folder-select, .sl-root .sl-sort-select {
+  display: inline-flex; align-items: center; gap: 6px; justify-content: space-between;
   min-width: 0; max-width: 100%; height: 38px; text-overflow: ellipsis; border: none; color: var(--ink); cursor: pointer;
   font: inherit; font-size: 13px; border-radius: 20px; padding: 0 10px; background-color: var(--glass);
   box-shadow: inset 0 0 0 1px rgba(125,155,210,.24);
 }
 .sl-root .sl-folder-select { font-size: 18px; font-weight: 750; background-color: transparent; padding-left: 0; box-shadow: none; max-width: min(38cqw,260px); }
-.sl-root :is(.sl-sort-select, .sl-folder-select) option { color: #152747; background: #f1f6ff; }
+.sl-root :is(.sl-sort-select, .sl-folder-select, .sl-picker button) span {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+}
+.sl-root :is(.sl-sort-select, .sl-folder-select) svg { flex: none; }
+.sl-root .sl-picker {
+  position: fixed; inset: auto; margin: 0; padding: 5px; max-width: none;
+  color: #f3f7ff; background: rgba(18,32,61,.98); color-scheme: dark; overflow: auto; overscroll-behavior: contain;
+  border: 1px solid #adcaff47; border-radius: 14px; box-shadow: 0 12px 32px #02091c55;
+}
+.sl-root .sl-picker::backdrop { background: transparent; }
+.sl-root .sl-picker button {
+  display: flex; width: 100%; gap: 12px; align-items: center; justify-content: space-between;
+  padding: 0 12px; height: 38px; color: inherit; font-size: 14px; border-radius: 9px;
+}
+.sl-root .sl-picker button:hover { background: #ffffff16; }
+.sl-root .sl-picker button[aria-selected=true] { background: #7fb5ff38; color: #cfe6ff; }
+.sl-root .sl-picker button:focus-visible { outline: 2px solid #9acbff; outline-offset: -2px; }
+.sl-root .sl-picker-separator { margin-top: 11px; position: relative; }
+.sl-root .sl-picker-separator::before { content: ''; position: absolute; inset: -6px 8px auto; height: 1px; background: #ffffff2e; }
 .sl-folder-new, .sl-folder-manage, .sl-arrange button, .sl-version-rename { flex: none; padding: 6px 10px; font-size: 13px; border-radius: 16px; }
 .sl-folder-new, .sl-folder-manage { gap: 3px; background: var(--glass); }
 .sl-folder-new span:first-child { font-size: 18px; line-height: 20px; }
