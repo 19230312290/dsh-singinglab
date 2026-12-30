@@ -4,6 +4,7 @@ import {
   type AlbumGroup, type Collections, type Sort,
 } from '../collections';
 import { getEngine, type PlayerState } from './engine';
+import { LibraryPicker } from './LibraryPicker';
 import { Album } from './Versions';
 import { Icon } from './icons';
 
@@ -45,13 +46,8 @@ type Organizer = ReturnType<typeof useOrganizer>;
 export function FolderPicker({ tools, reset }: { tools: Organizer; reset: () => void }) {
   const { data, disabled, folder, show, change } = tools;
   return <div className="sl-folders">
-    <select className="sl-folder-select" aria-label="歌曲分类" disabled={disabled} title={folder.name}
-      value={folder.id} onChange={e => {
-        const id = e.target.value;
-        void change(d => { d.active = id; }, reset);
-      }}>
-      {data.folders.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
-    </select>
+    <LibraryPicker label="歌曲分类" items={data.folders} value={folder.id} disabled={disabled}
+      onPick={id => void change(d => { d.active = id; }, reset)} />
     <button disabled={disabled} className="sl-folder-new" onClick={() => show({ kind: 'create' })} title="新建文件夹" aria-label="新建文件夹">
       <span aria-hidden>＋</span><span>新建文件夹</span>
     </button>
@@ -62,18 +58,14 @@ export function FolderPicker({ tools, reset }: { tools: Organizer; reset: () => 
 
 export function SortPicker({ tools }: { tools: Organizer }) {
   const { disabled, folder, change } = tools;
-  return <select className="sl-sort-select" aria-label="排序方式" value={folder.sort} disabled={disabled}
-    onChange={e => {
-      const sort = e.target.value as Sort;
-      void change(d => {
-        const current = folderOf(d);
-        current.sort = sort;
-        if (sort === 'custom') current.monthly = false;
-      });
-    }}>
-    {Object.entries(sorts).map(([key, label]) =>
-      (key !== 'likedAt' || folder.id === 'liked') && <option key={key} value={key}>{label}</option>)}
-  </select>;
+  const items = Object.entries(sorts).filter(([id]) => id !== 'likedAt' || folder.id === 'liked')
+    .map(([id, name]) => ({ id, name }));
+  return <LibraryPicker label="排序方式" sort items={items} value={folder.sort} disabled={disabled}
+    onPick={sort => void change(d => {
+      const current = folderOf(d);
+      current.sort = sort as Sort;
+      if (sort === 'custom') current.monthly = false;
+    })} />;
 }
 
 export function ArrangeBar({ tools, albums, filtering }: { tools: Organizer; albums: AlbumGroup[]; filtering: boolean }) {
