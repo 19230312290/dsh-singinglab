@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { isLocalSource } from '../localSource';
 import { maskClick } from './maskClick';
 import { sourceKey } from '../songGroups';
 import { api, type Hit } from './api';
@@ -12,10 +13,12 @@ export function LearnConfirm({ hit: initial, onClose }: { hit: Hit; onClose: () 
   const [hit, setHit] = useState(initial);
   const engine = getEngine();
   const state = useSyncExternalStore(engine.subscribe, engine.getState);
-  const key = hit.bvid + '-p' + hit.page;
+  const local = isLocalSource(hit.bvid);
+  const origin = hit.bvid + '-p' + hit.page;
+  const key = (local ? 'local:' : '') + origin;
   const versions = state.songs.filter(x => sourceKey(x) === key);
-  const base = versions.find(x => x.id === key) ?? versions[0];
-  const [title, setTitle] = useState(base?.title || hit.guess);
+  const base = versions.find(x => x.id === origin) ?? versions[0];
+  const [title, setTitle] = useState(hit.localToken ? hit.guess : base?.title || hit.guess);
   const [artist, setArtist] = useState(base?.artist || '');
   const [studio, setStudio] = useState<Awaited<ReturnType<typeof api.setup>>>();
   const [voice, setVoice] = useState('');
@@ -32,7 +35,7 @@ export function LearnConfirm({ hit: initial, onClose }: { hit: Hit; onClose: () 
   const [error, setError] = useState('');
   const [confirmed, setConfirmed] = useState('');
   const managed = studio?.mode === 'recipe';
-  const matches = versions.filter(x => managed ? voice && x.voiceId === voice : !x.voiceId && x.id === key);
+  const matches = versions.filter(x => managed ? voice && x.voiceId === voice : !x.voiceId && x.id === origin);
   const existing = matches[0];
   const pending = state.jobs.some(j => j.bvid === hit.bvid && j.page === hit.page &&
     (j.state === 'running' || j.state === 'queued') && (j.take?.voice ?? '') === voice);
@@ -55,6 +58,17 @@ export function LearnConfirm({ hit: initial, onClose }: { hit: Hit; onClose: () 
     return () => { live = false; };
   }, [engine, hit, key, state.studioRevision]);
 
+  // StrictMode remounts its effects immediately. Release only after the dialog has actually closed.
+  const owner = useRef<string>();
+  useEffect(() => {
+    const token = owner.current = hit.localToken;
+    if (!token) return;
+    return () => {
+      owner.current = undefined;
+      queueMicrotask(() => { if (owner.current !== token) void api.releaseLocal(token); });
+    };
+  }, [hit.localToken]);
+
   const changePart = (page: number) => {
     const part = hit.parts?.find(p => p.page === page);
     if (!part || busy) return;
@@ -74,6 +88,7 @@ export function LearnConfirm({ hit: initial, onClose }: { hit: Hit; onClose: () 
     try {
       const ok = await engine.learn({
         bvid: hit.bvid, page: hit.page, title: title.trim(), artist: artist.trim(), voiceId: voice || undefined, sourceMode,
+        ...(local ? { localToken: hit.localToken, sourceTitle: hit.title } : {}),
         ...(existing ? { relearn: true, targetId: existing.id } : {}),
       });
       if (ok) onClose();
@@ -87,16 +102,17 @@ export function LearnConfirm({ hit: initial, onClose }: { hit: Hit; onClose: () 
     <div className="sl-modal" {...pointer} onClick={e => { if (clicked(e) && !submitting.current) onClose(); }}>
       <div className="sl-modal-card sl-learn-confirm" role="dialog" aria-label="翻唱设置" aria-busy={busy}>
         <div className="sl-take-head">
-          <img src={base ? api.coverUrl(base.id) : api.imgUrl(hit.cover)} alt="" />
+          {!local && <img src={base ? api.coverUrl(base.id) : api.imgUrl(hit.cover)} alt="" />}
           <div><div className="sl-modal-title">{base ? '新学角色' : '谁来唱这首？'}</div>
-          <div className="sl-modal-sub" title={hit.title}>{hit.up} · P{hit.page} · {duration(hit.durationSec)} · {hit.title}</div></div>
+          <div className="sl-modal-sub" title={hit.title}>{local ? '本地 MP4 · 音轨 ' + hit.page : hit.up + ' · P' + hit.page} · {duration(hit.durationSec)} · {hit.title}</div></div>
         </div>
+        {local && <div className="sl-studio-sub">{base ? '将复用已保存的音轨。' : ''}本地学歌不联网找词，可在播放页导入歌词。</div>}
         {hit.parts && hit.parts.length > 1 && <label className="sl-field"><span>分 P</span>
           <select aria-label="选择分 P" value={hit.page} disabled={busy} onChange={e => changePart(Number(e.target.value))}>
             {hit.parts.map(p => <option key={p.page} value={p.page}>P{p.page} · {p.title} · {duration(p.durationSec)}</option>)}
           </select>
         </label>}
-        <label className="sl-field"><span>歌名</span><input ref={first} value={title} onChange={e => setTitle(e.target.value)} placeholder="对歌词要用，写准一点" /></label>
+        <label className="sl-field"><span>歌名</span><input ref={first} value={title} onChange={e => setTitle(e.target.value)} placeholder={local ? '请输入歌名' : '对歌词要用，写准一点'} /></label>
         <label className="sl-field"><span>歌手</span><input value={artist} onChange={e => setArtist(e.target.value)} placeholder="可以不填" /></label>
         {managed && <label className="sl-field"><span>角色</span>
           <select aria-label="演唱角色" value={voice} onChange={e => { setVoice(e.target.value); setConfirmed(''); setError(''); }}>

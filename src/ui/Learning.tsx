@@ -58,7 +58,7 @@ function JobRow({ job }: { job: Job }) {
           {job.state === 'running' ? `${job.label} · ${Math.round(job.progress * 100)}%`
             : job.state === 'queued' ? '排队中'
             : job.state === 'done' ? '学会了'
-            : `没学成：${job.reason ?? ''}`}
+            : job.reason === '取消了' ? '已取消' : `没学成：${job.reason ?? ''}`}
         </div>
         {job.state === 'running' ? <div className="sl-job-bar"><i style={{ width: `${Math.round(job.progress * 100)}%` }} /></div> : null}
       </div>
@@ -66,7 +66,9 @@ function JobRow({ job }: { job: Job }) {
         ? <button className="sl-ctl sl-small" title="播放" onClick={() => void engine.playSong(job.id)}><Icon name="play" size={16} /></button>
         : job.state === 'queued' || job.state === 'running'
           ? <button className="sl-ctl sl-small" title="取消" onClick={() => void engine.cancelJob(job.id)}><Icon name="close" size={16} /></button>
-          : null}
+          : <button className="sl-btn" onClick={() => {
+              if (!job.relearn || window.confirm('重试成功后会替换这一版及其修音记录，确定继续吗？')) void engine.retryJob(job.id);
+            }}>重试</button>}
     </div>
   );
 }

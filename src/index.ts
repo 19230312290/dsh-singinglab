@@ -43,6 +43,8 @@ import { Bili, BiliError, lookupBili } from './bili';
 import { videoSource } from './videoSource';
 import { Covers } from './covers';
 import { EditWorker, b64, checkPitch, editDir, hasEdit, readEditState, readEditTracks, type EditOp } from './editor';
+import { LocalAudio } from './localAudio';
+import { isLocalSource } from './localSource';
 import { Learner } from './learner';
 import type { RecipeChoice } from './recipe';
 import { loadCatalog } from './shelf';
@@ -155,6 +157,8 @@ export function apply(ctx: HostContext): void {
   const library = new Library(libraryDirs(settings), join(dataDir, 'local-identities'));
   const covers = new Covers(join(dataDir, 'covers'));
   const bili = new Bili();
+  const local = new LocalAudio(join(dataDir, 'local-audio'), join(dataDir, 'engine', 'bin', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'));
+  ctx.effect(() => () => local.close(), 'dsh-singinglab local imports');
   let learner: Learner | null = null;
   let studio: Studio | null = null;
   // 按到达顺序合并增量。写入成功后才对外发布，磁盘失败不会把内存中的开关变成「已保存」。
@@ -182,10 +186,12 @@ export function apply(ctx: HostContext): void {
     studio = new Studio(await loadCatalog(join(assetsDir, 'catalog.json')), dataDir, engineDir, () => settings, () => {}, (voice) => save({ voice }));
     const st = studio;
     learner = new Learner(bili, {
+      local,
       songsDir: songsDirOf(settings),
       stateFile: join(dataDir, 'jobs.json'),
       script: join(assetsDir, 'sing', 'prepare.py'),
       maxSec: () => settings.maxSec,
+      manualPlan: () => st.manualPlan(),
       check: (take) => st.check(take),
       plan: (out, take) => st.plan(out, take),
       onChange: () => {},
@@ -475,18 +481,54 @@ export function apply(ctx: HostContext): void {
     }
   });
 
+  route('/api/dsh-singinglab/local-chunk', ['POST'], async request => {
+    if (request.headers.get('sec-fetch-site') === 'cross-site') return json({ ok: false, error: '请从歌库导入' }, 403);
+    const params = new URL(request.url).searchParams;
+    local.append(params.get('token') || '', Number(params.get('offset')), new Uint8Array(await request.arrayBuffer()));
+    return json({ ok: true });
+  });
+
+  route('/api/dsh-singinglab/local', ['POST'], async request => {
+    if (request.headers.get('sec-fetch-site') === 'cross-site' ||
+        !/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type') ?? '')) return json({ ok: false, error: '请从歌库导入' }, 403);
+    const { action, token, name, size, page } = await request.json();
+    switch (action) {
+      case 'begin': return json({ ok: true, token: local.begin(name, size) });
+      case 'probe': return json({ ok: true, info: await local.probe(token) });
+      case 'preview': {
+        const bytes = await local.preview(token, page);
+        return new Response(bytes as Uint8Array<ArrayBuffer>, { headers: { 'content-type': 'audio/wav', 'cache-control': 'no-store' } });
+      }
+      case 'select': await local.select(token, page, settings.maxSec); break;
+      case 'release': local.release(token); break;
+      default: return json({ ok: false, error: '请重新打开本地导入' }, 400);
+    }
+    return json({ ok: true });
+  });
+
+  route('/api/dsh-singinglab/retry', ['POST'], async request => {
+    if (request.headers.get('sec-fetch-site') === 'cross-site') return json({ ok: false, error: '请从学歌记录重试' }, 403);
+    const { id } = await request.json();
+    return json({ ok: true, job: learner!.retry(id) });
+  });
+
   route('/api/dsh-singinglab/learn', ['POST'], async (request) => {
-    const body = await request.json().catch(() => ({})) as { bvid?: string; page?: number; title?: string; artist?: string; autoplay?: boolean; relearn?: boolean; targetId?: string; voiceId?: string; sourceMode?: string };
-    const ref = videoSource(String(body.bvid ?? ''));
-    if (!ref || !learner) return json({ ok: false, error: '没有 BV 号' }, 400);
-    if (body.page !== undefined && (!Number.isSafeInteger(body.page) || body.page < 1 ||
+    if (request.headers.get('sec-fetch-site') === 'cross-site') return json({ ok: false, error: '请从歌库开始学歌' }, 403);
+    const body = await request.json().catch(() => ({})) as { bvid?: string; page?: number; title?: string; artist?: string; autoplay?: boolean; relearn?: boolean; targetId?: string; voiceId?: string; sourceMode?: string; localToken?: string; sourceTitle?: string };
+    const bvid = String(body.bvid ?? '');
+    const offline = isLocalSource(bvid);
+    const ref = offline ? { bvid, page: body.page } : videoSource(bvid);
+    if (!ref || !learner) return json({ ok: false, error: '请重新选择音源' }, 400);
+    if (offline && (!Number.isSafeInteger(body.page) || body.page! < 1 || body.page! > 9999)) return json({ ok: false, error: '请选择音轨' }, 400);
+    if (!offline && body.page !== undefined && (!Number.isSafeInteger(body.page) || body.page < 1 ||
         (ref.page !== undefined && ref.page !== body.page))) return json({ ok: false, error: '请重新确认分 P' }, 400);
     const mode = sourceMode(body.sourceMode);
-    const take = await studio!.take(mode, body.voiceId);
+    const take = await studio!.take(mode, body.voiceId, offline);
     const lack = await studio!.check(take);
     if (lack) return json({ ok: false, error: lack, needs: await studio!.needs(take) }, 409);
     if (body.relearn && !body.targetId) return json({ ok: false, error: '请在新版歌库中确认要重学的具体版本' }, 409);
-    const job = learner.learn({ take, sourceMode: body.sourceMode ? mode : undefined, bvid: ref.bvid, page: body.page ?? ref.page, title: String(body.title ?? ''), artist: body.artist, autoplay: body.autoplay !== false, relearn: body.relearn === true, targetId: body.targetId });
+    const job = learner.learn({ take, localToken: offline ? body.localToken : undefined,
+      sourceTitle: offline ? String(body.sourceTitle || '').slice(0, 255) : undefined, sourceMode: body.sourceMode ? mode : undefined, bvid: ref.bvid, page: body.page ?? ref.page, title: String(body.title ?? ''), artist: body.artist, autoplay: body.autoplay !== false, relearn: body.relearn === true, targetId: body.targetId });
     return json({ ok: true, job });
   });
 

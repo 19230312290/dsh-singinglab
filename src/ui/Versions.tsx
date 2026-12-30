@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { localRef } from '../localSource';
 import { songPage, type SongGroup, type SongSource } from '../songGroups';
 import type { AlbumGroup } from '../collections';
 import { api, type Hit, type SongSummary } from './api';
@@ -27,6 +28,8 @@ export function Album({ group, active, onOpen }: { group: SongGroup; active: boo
 const duration = (sec: number) => Math.floor(sec / 60) + ':' + String(Math.floor(sec % 60)).padStart(2, '0');
 
 function sourceInfo(song: SongSummary) {
+  const local = localRef(song.localOrigin);
+  if (local) return '本地 MP4 · 音轨 ' + local.page + ' · ' + duration(song.durationSec);
   return [song.who && 'UP ' + song.who, song.bvid ? song.bvid + ' · P' + songPage(song) : song.alias || song.id, duration(song.durationSec)].filter(Boolean).join(' · ');
 }
 
@@ -37,6 +40,7 @@ export function Versions({ group, source, currentId, playing, onRoot, onBack, on
   onPlay: (song: SongSummary) => void; onLearn: (hit: Hit) => void;
 }) {
   const base = source?.versions[0];
+  const local = localRef(base?.localOrigin);
   return <section className="sl-versions">
     <nav aria-label="歌库导航" className="sl-trail">
       <button className="sl-btn" onClick={onBack}><Icon name="down" size={17} />{source ? '返回翻唱来源' : '返回歌库'}</button>
@@ -53,8 +57,8 @@ export function Versions({ group, source, currentId, playing, onRoot, onBack, on
     </div>
     <div className="sl-versions-head">
       <h3>{source ? '角色版本' : '翻唱来源'}</h3>
-      {base?.bvid && <button className="sl-btn sl-btn-primary" onClick={() => onLearn({
-        bvid: base.bvid!, page: songPage(base), title: base.sourceTitle || base.title, guess: group.original,
+      {base && (base.bvid || local) && <button className="sl-btn sl-btn-primary" onClick={() => onLearn({
+        bvid: local?.bvid ?? base.bvid!, page: local?.page ?? songPage(base), title: base.sourceTitle || base.title, guess: group.original,
         up: base.who, durationSec: base.durationSec, cover: '', views: 0,
       })}><span aria-hidden="true">＋</span> 新学角色</button>}
     </div>

@@ -1,26 +1,32 @@
 /**
  * 学歌：一次学一首（显卡只有一块），其余排队。
- * 一首 = 从 B 站取音频 → 跑 assets/sing/prepare.py（分离、拆主唱、去混响、对歌词、修音高、定调、质检、转成她的声音、混音）
+ * 一首 = 从 B 站取音频或读取所选本地音轨 → 跑 assets/sing/prepare.py（分离、拆主唱、去混响、对歌词、修音高、定调、质检、转成她的声音、混音）
  * → 下载和断点续学沿用 BV 目录，学成后用歌名和音源命名目录及 MP3。
  * prepare.py 每做完一步吐一行 JSON，进度和这一步的名字原样转给页面。学崩了（质检没过）prepare.py 会说原因，原样给人看。
  *
  * 默认在本机学；设置里填了 remote（user@host:port）就把音频传过去在那台机器上学，再把歌曲包取回来。
  */
 
+import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { constants, setPriority } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { Library, validId, versionId } from './library';
+import { Library, localVersionId, validId, versionId, type SongSummary } from './library';
 import { organizeNewSong } from './organize';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { parseVideoRef, type Bili } from './bili';
+import type { LocalAudio } from './localAudio';
+import { isLocalSource, localOrigin } from './localSource';
 import type { SourceMode, Take } from './studio';
 
 export type JobState = 'queued' | 'running' | 'done' | 'failed';
 
 export interface Job {
+  sourceTitle?: string;
+  maxSec?: number;
+  manualId?: string;
   take?: Take;
   sourceMode?: SourceMode;
   vocalRoute?: 'lead' | 'vocals' | 'acapella';
@@ -51,6 +57,8 @@ export interface Job {
 }
 
 export interface LearnRequest {
+  localToken?: string;
+  sourceTitle?: string;
   take?: Take;
   sourceMode?: SourceMode;
   bvid: string;
@@ -65,10 +73,11 @@ export interface LearnRequest {
 }
 
 function learningId(req: LearnRequest, page: number): string {
-  if (!/^BV[0-9A-Za-z]{10}$/.test(req.bvid) || !Number.isSafeInteger(page) || page < 1) throw new Error('视频编号或分 P 无效');
+  const local = isLocalSource(req.bvid);
+  if ((!local && !/^BV[0-9A-Za-z]{10}$/.test(req.bvid)) || !Number.isSafeInteger(page) || page < 1) throw new Error('视频编号或分 P 无效');
   if (req.take && !req.take.voice) throw new Error('请选择演唱角色');
-  const base = versionId(req.bvid, page);
-  const id = versionId(req.bvid, page, req.take?.voice);
+  const base = local ? localOrigin(req.bvid, page) : versionId(req.bvid, page);
+  const id = local && req.take ? localVersionId(base, req.take.voice) : versionId(req.bvid, page, req.take?.voice);
   if (!req.relearn) {
     if (req.targetId !== undefined) throw new Error('新学不能指定要替换的版本');
     return id;
@@ -77,6 +86,21 @@ function learningId(req: LearnRequest, page: number): string {
   if (!req.take && req.targetId === undefined) return base;
   if (req.targetId !== base && req.targetId !== id) throw new Error('请重新选择同一音源和角色的版本，换角色请开始新学');
   return req.targetId;
+}
+
+function sameSource(song: SongSummary, job: Job) {
+  return isLocalSource(job.bvid)
+    ? !song.bvid && song.localOrigin === localOrigin(job.bvid, job.page)
+    : song.bvid === job.bvid && song.page === job.page;
+}
+
+// Do not persist executable paths or environment variables in job history.
+function manualId(plan?: Plan) {
+  if (!plan) return;
+  const hash = createHash('sha256').update(JSON.stringify([plan.python, plan.config, plan.remote]));
+  // Editing the same sing.json in place can change the voice without changing the path.
+  if (!plan.remote && existsSync(plan.config)) hash.update(readFileSync(plan.config));
+  return hash.digest('hex');
 }
 
 function savedStamp(audio: string): string {
@@ -88,6 +112,7 @@ function savedStamp(audio: string): string {
 }
 
 export interface LearnerOptions {
+  local?: LocalAudio;
   /** 学好的歌放这里（歌库目录） */
   songsDir: string;
   /** 记最近的学歌记录 */
@@ -95,6 +120,7 @@ export interface LearnerOptions {
   /** assets/sing/prepare.py */
   script: string;
   maxSec(): number;
+  manualPlan?(): Plan | undefined;
   /** 学歌还缺什么（环境没装、模型没下、没有声音……）；null = 能学 */
   check(take?: Take): Promise<string | null>;
   /** 学这一首用什么跑：配方模式现生成配置写进 out；手动模式用设置里填的 Python 和 sing.json */
@@ -161,6 +187,8 @@ export class Learner {
   readonly ended = new Set<(job: Job) => void>();
   private stopRunning: (() => void) | null = null;
   private busy = false;
+  private readonly shutdown = new AbortController();
+  private readonly manualPlans = new WeakMap<Job, Plan>();
 
   constructor(private readonly bili: Bili, private readonly options: LearnerOptions) {
     mkdirSync(options.songsDir, { recursive: true });
@@ -170,7 +198,7 @@ export class Learner {
       this.jobs = saved.map((j) => {
         if (j.state === 'running') j = { ...j, state: 'queued', label: '排队中', progress: 0 };
         // 旧队列的普通学歌可以迁移到角色专属编号。没有明确目标的旧重学任务不可自动替换。
-        if (j.state === 'queued' && !j.relearn && j.take?.voice && j.id === versionId(j.bvid, j.page)) {
+        if (j.state === 'queued' && !isLocalSource(j.bvid) && !j.relearn && j.take?.voice && j.id === versionId(j.bvid, j.page)) {
           j.id = versionId(j.bvid, j.page, j.take.voice);
         }
         return j;
@@ -186,11 +214,27 @@ export class Learner {
   }
 
   private patch(job: Job, p: Partial<Job>): void {
+    if (this.shutdown.signal.aborted) return;
     Object.assign(job, p);
     this.save();
   }
 
+  retry(id: string): Job {
+    const job = this.jobs.find(j => j.id === id);
+    if (!job) throw new Error('找不到这次学歌记录，请重新选歌');
+    if (job.state === 'running' || job.state === 'queued') return job;
+    if (job.state !== 'failed') throw new Error('已经学会了，请去歌库播放');
+    if (job.id !== learningId(job, job.page)) throw new Error('原记录已变化，请重新选歌');
+    if (!job.take && this.options.manualPlan) {
+      const current = this.options.manualPlan();
+      if (!job.manualId || !current || manualId(current) !== job.manualId)
+        throw new Error('手动配置已变化或原记录不完整，请重新选择音源和角色。原版已保留');
+    }
+    return this.learn(job);
+  }
+
   learn(req: LearnRequest): Job {
+    this.shutdown.signal.throwIfAborted();
     const page = Math.max(1, Math.floor(req.page ?? 1));
     const id = learningId(req, page);
     const active = this.jobs.find((j) => (j.state === 'queued' || j.state === 'running') &&
@@ -203,12 +247,20 @@ export class Learner {
       if (req.session) active.session = req.session;
       return active;
     }
+    const manual = req.take ? undefined : this.options.manualPlan?.();
+    let sourceTitle = req.sourceTitle;
+    if (isLocalSource(req.bvid)) {
+      if (!this.options.local) throw new Error('本地音源服务尚未准备好');
+      if (req.localToken) sourceTitle = this.options.local.title(req.localToken);
+      this.options.local.claim(req.bvid, page, req.localToken);
+    }
     this.jobs = this.jobs.filter((j) => j.id !== id);
     const job: Job = {
-      take: req.take, sourceMode: req.sourceMode, targetId: req.targetId,
+      manualId: manualId(manual), take: req.take && structuredClone(req.take), maxSec: this.options.maxSec(), sourceTitle, sourceMode: req.sourceMode, targetId: req.targetId,
       id, bvid: req.bvid, page, title: req.title.trim().slice(0, 60) || req.bvid, artist: (req.artist ?? '').trim().slice(0, 40), who: '', cover: '',
       state: 'queued', label: '排队中', progress: 0, autoplay: req.autoplay ?? true, ...(req.session ? { session: req.session } : {}), ...(req.relearn ? { relearn: true } : {}), queuedAt: Date.now(),
     };
+    if (manual) this.manualPlans.set(job, manual);
     this.jobs.push(job);
     const finished = this.jobs.filter((j) => j.state === 'done' || j.state === 'failed');
     if (finished.length > KEEP_FINISHED) {
@@ -222,9 +274,14 @@ export class Learner {
 
   /** 取消：排队的直接拿掉，正在学的停掉 */
   cancel(id: string): boolean {
+    if (this.shutdown.signal.aborted) return false;
     const job = this.jobs.find((j) => j.id === id);
     if (!job) return false;
     if (job.state === 'queued') {
+      if (isLocalSource(job.bvid)) {
+        this.patch(job, { state: 'failed', label: '已取消', reason: '取消了', endedAt: Date.now() });
+        return true;
+      }
       this.jobs = this.jobs.filter((j) => j !== job);
       this.save();
       return true;
@@ -240,15 +297,17 @@ export class Learner {
   }
 
   close(): void {
+    // Leave the running record intact. The next instance restores it to the queue.
+    this.shutdown.abort(new Error('学歌服务已关闭，请重新打开'));
     this.stopRunning?.();
   }
 
   private async next(): Promise<void> {
-    if (this.busy) return;
+    if (this.busy || this.shutdown.signal.aborted) return;
     const job = this.jobs.find((j) => j.state === 'queued');
     if (!job) return;
     this.busy = true;
-    this.patch(job, { state: 'running', startedAt: Date.now(), label: STEPS[0].label, progress: 0, reason: undefined });
+    this.patch(job, { state: 'running', startedAt: Date.now(), label: isLocalSource(job.bvid) ? '读取本地音轨' : STEPS[0].label, progress: 0, reason: undefined });
     try {
       await this.work(job);
       this.patch(job, { state: 'done', progress: 1, label: '学会了', endedAt: Date.now() });
@@ -257,21 +316,30 @@ export class Learner {
     } finally {
       this.busy = false;
       this.stopRunning = null;
-      for (const listener of this.ended) {
-        try { listener(job); } catch { /* 通知失败不影响学下一首 */ }
+      if (!this.shutdown.signal.aborted) {
+        for (const listener of this.ended) {
+          try { listener(job); } catch { /* 通知失败不影响学下一首 */ }
+        }
+        void this.next();
       }
-      void this.next();
     }
   }
 
   private async work(job: Job): Promise<void> {
     // 重启恢复的持久化队列也要检查，不能把任意 ID 当成目标路径。
     if (!validId(job.id) || job.id !== learningId(job, job.page)) throw new Error('学歌版本已变化，请重新选择角色学唱');
-    const lack = await this.options.check(job.take);
+    if (!job.take && this.options.manualPlan) {
+      const manual = this.manualPlans.get(job) ?? this.options.manualPlan();
+      if (!manual || !job.manualId || manualId(manual) !== job.manualId)
+        throw new Error('手动配置已变化或原记录不完整，请重新选择音源和角色。原版已保留');
+      this.manualPlans.set(job, manual);
+    }
+    const lack = this.manualPlans.has(job) ? null : await this.options.check(job.take);
+    this.ensureActive(job);
     if (lack) throw new Error(lack);
     const library = new Library([this.options.songsDir]);
     const songs = await library.list();
-    if (!job.relearn && job.take && songs.some(s => s.bvid === job.bvid && s.page === job.page && s.voiceId === job.take?.voice)) {
+    if (!job.relearn && job.take && songs.some(s => sameSource(s, job) && s.voiceId === job.take?.voice)) {
       throw new Error('该角色已学过这个版本，请直接播放或在对应角色下选择重学');
     }
     const previous = await library.audioPath(job.id);
@@ -285,29 +353,33 @@ export class Learner {
     }
     if (job.relearn) {
       const song = await library.detail(job.id);
-      const ref = song && parseVideoRef(song.source);
-      if (!previous || !song || ref?.bvid !== job.bvid || song.page !== job.page) throw new Error('原版本已变化，请重新选择要重学的版本');
+      if (!previous || !song || !sameSource(song, job) ||
+          (!isLocalSource(job.bvid) && parseVideoRef(song.source)?.bvid !== job.bvid)) throw new Error('原版本已变化，请重新选择要重学的版本');
       if (song.voiceId !== job.take?.voice || (!job.take && existsSync(join(final, 'recipe.json')))) {
         throw new Error('原角色与所选角色不同或无法确认，已保留原版，请开始新学');
       }
     }
+    this.ensureActive(job);
     const stamp = previous && savedStamp(previous);
     // 新角色先在隐藏目录中生成，防止 prepare.py 刚写出的 song.json 暂时占用旧版编号。
     // 未学完保留该角色专属的下载和进度，下次重试复用。
     const draft = job.take && !learned ? join(this.options.songsDir, '.learning-' + job.id) : final;
     if (lstatSync(draft, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('歌曲目录不能是链接');
     // 重学：先学到旁边的 .relearn-<id>（歌库不列点开头的目录），学成了再换掉旧的；没学成旧的还在
-    const out = learned ? mkdtempSync(join(this.options.songsDir, `.relearn-${job.id}-`)) : draft;
+    const local = isLocalSource(job.bvid);
+    const out = learned || local ? mkdtempSync(join(this.options.songsDir, `.relearn-${job.id}-`)) : draft;
     try {
       await this.learnInto(job, out);
-      if (job.reason === '取消了') throw new Error(job.reason);
+      this.ensureActive(job);
       if (!previous) {
         if (out !== final) {
-          if (existsSync(final) || (await library.list()).some(s => s.bvid === job.bvid && s.page === job.page && s.voiceId === job.take?.voice)) {
+          if (existsSync(final) || (await library.list()).some(s => sameSource(s, job) && s.voiceId === job.take?.voice)) {
             throw new Error('学歌期间已有相同角色版本或同名目录，已保留原版');
           }
+          this.ensureActive(job);
           renameSync(out, final);
         }
+        if (local) return;
         try {
           organizeNewSong(this.options.songsDir, job.id);
         } catch (err) {
@@ -317,50 +389,75 @@ export class Learner {
         return;
       }
       if (await library.audioPath(job.id) !== previous || savedStamp(previous) !== stamp) throw new Error('重学期间原版有变动，旧歌已保留');
+      this.ensureActive(job);
       this.replaceSong(out, previous);
     } finally {
-      if (learned) rmSync(out, { recursive: true, force: true });
+      if (learned || local) rmSync(out, { recursive: true, force: true });
     }
   }
 
-  private async learnInto(job: Job, out: string): Promise<void> {
+  private ensureActive(job: Job) {
+    this.shutdown.signal.throwIfAborted();
+    if (job.reason === '取消了') throw new Error(job.reason);
+  }
+
+  private async download(job: Job, out: string, maxSec: number) {
     const info = await this.bili.info(job.bvid);
+    this.ensureActive(job);
     if (!info) throw new Error('B 站上找不到这个视频（可能删了或者要登录才能看）');
     const part = info.parts.find((p) => p.page === job.page);
     if (!part) throw new Error('这个视频没有可以播放的分 P');
     this.patch(job, { who: info.up, cover: info.cover });
-    const maxSec = this.options.maxSec();
     if (part.durationSec > maxSec) throw new Error(`这首有 ${Math.round(part.durationSec / 60)} 分钟，太长了（最长 ${Math.round(maxSec / 60)} 分钟）`);
 
     mkdirSync(out, { recursive: true });
     const audio = join(out, 'source.m4a');
     if (!existsSync(audio)) {
       const src = await this.bili.audio(job.bvid, part.cid);
+      this.ensureActive(job);
       if (!src) throw new Error('B 站没给这个视频的音频');
-      const res = await fetch(src.url, { headers: src.headers, signal: AbortSignal.timeout(120_000) });
+      const res = await fetch(src.url, { headers: src.headers, signal: AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(120_000)]) });
       if (!res.ok || !res.body) throw new Error(`音频下载失败（${res.status}）`);
       await pipeline(Readable.fromWeb(res.body as import('node:stream/web').ReadableStream), createWriteStream(`${audio}.part`));
+      this.ensureActive(job);
       renameSync(`${audio}.part`, audio);
     }
+    return { audio, source: 'https://www.bilibili.com/video/' + job.bvid + '?p=' + part.page, title: info.title };
+  }
+
+  private async learnInto(job: Job, out: string): Promise<void> {
+    this.ensureActive(job);
+    const maxSec = job.maxSec ?? this.options.maxSec();
+    const origin = isLocalSource(job.bvid) ? localOrigin(job.bvid, job.page) : undefined;
+    const { audio, source, title } = origin
+      ? { audio: this.options.local!.claim(job.bvid, job.page), source: 'singinglab:' + origin, title: job.sourceTitle || job.title }
+      : await this.download(job, out, maxSec);
+    this.ensureActive(job);
     this.patch(job, { progress: 3 / TOTAL, label: job.sourceMode === 'acapella' ? '准备清唱人声' : STEPS[1].label });
-    const meta = { title: job.title, artist: job.artist, source: `https://www.bilibili.com/video/${job.bvid}?p=${part.page}`, who: info.up };
-    const plan = await this.options.plan(out, job.take);
-    if (job.reason === '取消了') throw new Error(job.reason);
-    if (plan.remote) await this.prepareRemote(job, out, audio, { ...meta, source_title: info.title, source_mode: job.sourceMode }, plan, maxSec);
+    const meta = { title: job.title, artist: job.artist, source, who: job.who };
+    const plan = this.manualPlans.get(job) ?? await this.options.plan(out, job.take);
+    this.ensureActive(job);
+    if (job.manualId && manualId(plan) !== job.manualId) throw new Error('手动配置在学歌期间有变动，请重新选歌。原版已保留');
+    if (origin && plan.remote) throw new Error('本地 MP4 仅在本机处理，请切换到本机学歌后重试');
+    if (plan.remote) await this.prepareRemote(job, out, audio, { ...meta, source_title: title, source_mode: job.sourceMode }, plan, maxSec);
     else {
       await this.runPrepare(job, plan.python, [this.options.script, '--config', plan.config, '--audio', audio, '--out', out,
-        `--title=${meta.title}`, `--artist=${meta.artist}`, `--source=${meta.source}`, `--source-title=${info.title}`, `--who=${meta.who}`, '--max-sec', String(maxSec),
+        `--title=${meta.title}`, `--artist=${meta.artist}`, `--source=${meta.source}`, `--source-title=${title}`, `--who=${meta.who}`, '--max-sec', String(maxSec),
+        ...(origin ? ['--offline'] : []),
         ...(!job.take && job.sourceMode ? [`--source-mode=${job.sourceMode}`] : []),
         ...(plan.key !== null ? ['--key', String(plan.key)] : [])], plan.env);
     }
-    rmSync(audio, { force: true });
+    this.ensureActive(job);
+    if (!origin) rmSync(audio, { force: true });
     if (!existsSync(join(out, 'song.json')) || !existsSync(join(out, 'mix.mp3'))) throw new Error('学完了却没有生成歌曲文件');
-    if (job.take) {
+    if (job.take || origin) {
       const file = join(out, 'song.json');
       const metadata = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
       const ref = parseVideoRef(String(metadata.source ?? ''));
-      if (ref?.bvid !== job.bvid || (ref.page ?? 1) !== job.page) throw new Error('成品音源与学歌任务不符，未替换原版');
-      writeFileSync(file, JSON.stringify({ ...metadata, versionId: job.id, voiceId: job.take.voice, voice: job.take.voiceName || metadata.voice || job.take.voice }));
+      if (origin ? metadata.source !== source : ref?.bvid !== job.bvid || (ref.page ?? 1) !== job.page) throw new Error('成品音源与学歌任务不符，未替换原版');
+      if (origin) metadata.localOrigin = origin;
+      if (job.take) Object.assign(metadata, { versionId: job.id, voiceId: job.take.voice, voice: job.take.voiceName || metadata.voice || job.take.voice });
+      writeFileSync(file, JSON.stringify(metadata));
     }
   }
 
@@ -396,8 +493,10 @@ export class Learner {
     writeFileSync(join(out, 'meta.json'), JSON.stringify(meta));
     await run('ssh', [...ssh, `mkdir -p ${root}`]);
     await run('scp', [...scp, audio, join(out, 'meta.json'), `${host}:${root}/`]);
+    this.ensureActive(job);
     await this.runPrepare(job, 'ssh', [...ssh,
       `${s.python} ${dir}/prepare.py --config ${s.config} --audio ${root}/source.m4a --out ${root}/out --meta ${root}/meta.json --max-sec ${maxSec}${s.key !== null ? ` --key ${s.key}` : ''}`], s.env);
+    this.ensureActive(job);
     await run('scp', [...scp, `${host}:${root}/out/song.json`, `${host}:${root}/out/mix.mp3`, out]);
     rmSync(join(out, 'meta.json'), { force: true });
     await run('ssh', [...ssh, `rm -rf ${root}`]).catch(() => {});

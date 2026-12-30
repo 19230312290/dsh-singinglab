@@ -4,7 +4,7 @@ import type { Collections } from '../collections';
 
 export type { Job } from '../learner';
 
-export interface Hit { parts?: { page: number; title: string; durationSec: number }[]; bvid: string; page: number; title: string; up: string; durationSec: number; views: number; cover: string; guess: string }
+export interface Hit { localToken?: string; parts?: { page: number; title: string; durationSec: number }[]; bvid: string; page: number; title: string; up: string; durationSec: number; views: number; cover: string; guess: string }
 
 export type { LyricLine, Section, SongDetail, SongSummary } from '../library';
 export type { EditOp, VocalEdit } from '../editor';
@@ -76,7 +76,7 @@ export const api = {
   coverUrl: (id: string) => `${BASE}/cover?id=${encodeURIComponent(id)}`,
   search: (q: string, page = 1) => post<{ hits: Hit[]; hasMore?: boolean; received?: number }>('search', { q, page }),
   setup: () => get<{ supportsVersions?: boolean; mode: string; voices: EditData['voices']; voice: string | null; preciseSeparation: boolean; recipe: { use: { karaoke: string | null } } }>('studio'),
-  learn: (req: { bvid: string; page?: number; title: string; artist?: string; autoplay?: boolean; relearn?: boolean; targetId?: string; voiceId?: string; sourceMode?: Job['sourceMode'] }) => post<{ job: Job }>('learn', req).then((r) => r.job),
+  learn: (req: { localToken?: string; sourceTitle?: string; bvid: string; page?: number; title: string; artist?: string; autoplay?: boolean; relearn?: boolean; targetId?: string; voiceId?: string; sourceMode?: Job['sourceMode'] }) => post<{ job: Job }>('learn', req).then((r) => r.job),
   edit: async (id: string): Promise<EditData> => {
     const res = await fetch(`${BASE}/edit?id=${encodeURIComponent(id)}`, { credentials: 'same-origin' });
     const body = await res.json();
@@ -88,6 +88,23 @@ export const api = {
   editPhrase,
   editSave: (id: string, f0: string, key: number, ops: import('../editor').EditOp[], voiceFocus: boolean, voiceId?: string, focusRate?: number, newVersion = false) => post<{ songId?: string; sec: number; editedAt: number }>('edit-save', { id, f0, key, ops, voiceFocus, voiceId, focusRate, newVersion }),
   jobs: (after = 0) => get<{ jobs: Job[]; missing: string | null; commands: Array<{ id: number; type: 'play' | 'edited'; songId: string }> }>(`jobs?after=${after}`),
+  retry: (id: string) => post<{ job: Job }>('retry', { id }).then(r => r.job),
+  releaseLocal: (token: string) => post('local', { action: 'release', token }).catch(() => {}),
+  beginLocal: (file: File) => post<{ token: string }>('local', { action: 'begin', name: file.name, size: file.size }).then(r => r.token),
+  localChunk: async (token: string, offset: number, data: Blob, signal: AbortSignal) => {
+    const res = await fetch(BASE + '/local-chunk?token=' + encodeURIComponent(token) + '&offset=' + offset, {
+      method: 'POST', credentials: 'same-origin', body: data, signal,
+    });
+    const result = await res.json();
+    if (!result.ok) throw new Error(result.error ?? '导入中断，请重试');
+  },
+  localProbe: (token: string) => post<{ info: import('../localSource').LocalInfo }>('local', { action: 'probe', token }).then(r => r.info),
+  localSelect: (token: string, page: number) => post('local', { action: 'select', token, page }),
+  localPreview: async (token: string, page: number) => {
+    const res = await request('local', { action: 'preview', token, page });
+    if (!res.ok) throw new Error((await res.json()).error || '读取音轨失败');
+    return res.blob();
+  },
   cancel: (id: string) => post<{ ok: boolean }>('cancel', { id }),
   imgUrl: (u: string) => `${BASE}/img?u=${encodeURIComponent(u)}`,
   assetUrl: (name: string) => `${BASE}/asset?name=${encodeURIComponent(name)}`,

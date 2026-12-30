@@ -222,6 +222,13 @@ class Engine {
     void this.load(id, this.state.loading ? this.playOnLoad : !this.audio.paused, this.time);
   }
 
+  async retryJob(id: string): Promise<void> {
+    try {
+      await api.retry(id);
+      void this.pollJobs();
+    } catch (err) { this.notify((err as Error).message); }
+  }
+
   async cancelJob(id: string): Promise<void> {
     await api.cancel(id).catch(() => {});
     void this.pollJobs();
