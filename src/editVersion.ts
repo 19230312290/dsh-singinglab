@@ -20,6 +20,7 @@ export async function saveAsVersion<T>(
   const target = join(root, id);
   if (creating.has(target)) throw new Error('正在生成这个角色的版本，请稍候');
   const check = async () => {
+    library.assertAvailable(id);
     const songs = await library.list();
     if (songs.some(s => s.id === id || (sourceKey(s) === sourceKey(song) && s.voiceId === voice.voiceId)))
       throw new Error('这个角色已有版本，请在歌库中打开，原版已保留');

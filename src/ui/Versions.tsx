@@ -1,3 +1,4 @@
+import { VersionMenu } from './Trash';
 import React, { useState } from 'react';
 import { localRef } from '../localSource';
 import { songPage, type SongGroup, type SongSource } from '../songGroups';
@@ -33,7 +34,8 @@ function sourceInfo(song: SongSummary) {
   return [song.who && 'UP ' + song.who, song.bvid ? song.bvid + ' · P' + songPage(song) : song.alias || song.id, duration(song.durationSec)].filter(Boolean).join(' · ');
 }
 
-export function Versions({ group, source, currentId, playing, onRoot, onBack, onSource, onPlay, onLearn, versions, collectionName, onRename, renameDisabled }: {
+export function Versions({ group, source, currentId, playing, onRoot, onBack, onSource, onPlay, onLearn, versions, collectionName, onRename, renameDisabled, onRemove }: {
+  onRemove: (song: SongSummary) => void;
   versions: Record<string, string>; collectionName: string; renameDisabled: boolean; onRename: (song: SongSummary) => void;
   group: AlbumGroup; source?: SongSource; currentId?: string; playing: boolean;
   onRoot: () => void; onBack: () => void; onSource: (src: SongSource) => void;
@@ -91,6 +93,7 @@ export function Versions({ group, source, currentId, playing, onRoot, onBack, on
           </button>
           <button className="sl-version-rename" disabled={renameDisabled} onClick={() => onRename(song)}>版本改名</button>
           <VersionFile song={song} />
+          <VersionMenu disabled={renameDisabled} remove={() => onRemove(song)} />
         </div>;
       })}
     </div>

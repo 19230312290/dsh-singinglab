@@ -54,6 +54,7 @@ import { compose } from './pitch';
 import { Library, validId } from './library';
 import { locateVersion } from './locateVersion';
 import { registerLyricsImport } from './lyricsImport';
+import { Trash } from './trash';
 import { collectionStore } from './collectionStore';
 import { saveAsVersion } from './editVersion';
 import { checkEditOps, checkVoiceId, EditInputError, resolveVocalEdits } from './vocalEdits';
@@ -154,7 +155,8 @@ async function serveFile(request: Request, file: string, type: string, cache = '
 
 export function apply(ctx: HostContext): void {
   let settings: Settings = { ...DEFAULTS };
-  const library = new Library(libraryDirs(settings), join(dataDir, 'local-identities'));
+  const trash = new Trash(dataDir);
+  const library = new Library(libraryDirs(settings), join(dataDir, 'local-identities'), trash.has);
   const covers = new Covers(join(dataDir, 'covers'));
   const bili = new Bili();
   const local = new LocalAudio(join(dataDir, 'local-audio'), join(dataDir, 'engine', 'bin', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'));
@@ -180,6 +182,7 @@ export function apply(ctx: HostContext): void {
     return operation;
   };
   const ready = (async () => {
+    await trash.load();
     settings = await readSettings();
     await mkdir(songsDirOf(settings), { recursive: true }).catch(() => {});
     library.setDirs(libraryDirs(settings));
@@ -187,6 +190,7 @@ export function apply(ctx: HostContext): void {
     const st = studio;
     learner = new Learner(bili, {
       local,
+      assertWritable: trash.assertWritable,
       songsDir: songsDirOf(settings),
       stateFile: join(dataDir, 'jobs.json'),
       script: join(assetsDir, 'sing', 'prepare.py'),
@@ -210,6 +214,8 @@ export function apply(ctx: HostContext): void {
       fetch: async (request) => {
         await ready;
         try {
+          if (/\/(edit(?:-.*)?|learn|collections|lyrics(?:-.*)?|local-.*|settings)$/.test(path) &&
+            (request.method === 'POST' || path.includes('/edit'))) return await trash.protect(async () => fetch(request));
           return await fetch(request);
         } catch (err) {
           return json({ ok: false, error: (err as Error).message }, err instanceof EditInputError ? 400 : 500);
@@ -224,7 +230,17 @@ export function apply(ctx: HostContext): void {
   const collections = collectionStore(dataDir);
   route('/api/dsh-singinglab/library', ['GET'], async () => {
     const [songs, snapshot] = await Promise.all([lyrics.list(), collections.load()]);
-    return json({ ok: true, songs, ...snapshot });
+    return json({ ok: true, songs, ...snapshot, trashToken: trash.latest,
+      ...(trash.warning && { collectionLocked: true, collectionWarning: trash.warning }) });
+  });
+  route('/api/dsh-singinglab/trash', ['POST'], async request => {
+    const site = request.headers.get('sec-fetch-site');
+    if ((site && site !== 'same-origin') || !/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type') ?? ''))
+      return json({ ok: false, error: '请从歌库打开回收站' }, 403);
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== 'object') return json({ ok: false, error: '请重新选择歌曲' }, 400);
+    const result = await trash.change(body, library, collections.load, () => learner!.jobs);
+    return json({ ok: true, ...result });
   });
   route('/api/dsh-singinglab/collections', ['POST'], async request => {
     if (request.headers.get('sec-fetch-site') === 'cross-site' ||
@@ -321,7 +337,7 @@ export function apply(ctx: HostContext): void {
       if (!song) throw new Error('这首的音高读不到');
       return { song, raw, plan, state };
     },
-    async save(id, ops, key) {
+    save: (id, ops, key) => trash.protect(async () => {
       const { dir, edit, rt } = await editable(id);
       const { raw, plan, state } = await readEditTracks(dir);
       const k = Math.max(-24, Math.min(24, Math.round(key)));
@@ -331,7 +347,7 @@ export function apply(ctx: HostContext): void {
         editState: { ...state, key: k, ops }, vocalEdits });
       pushCommand({ type: 'edited', songId: id });
       return { sec: out.sec };
-    },
+    }),
   };
 
   route('/api/dsh-singinglab/edit', ['GET'], async (request) => {
@@ -535,7 +551,7 @@ export function apply(ctx: HostContext): void {
   route('/api/dsh-singinglab/jobs', ['GET'], async (request) => {
     // 网页带上它已经执行过的最后一条指令编号，这里只给新的（她说「放这首」）
     const after = Number(new URL(request.url).searchParams.get('after') ?? 0);
-    return json({ ok: true, jobs: learner?.jobs ?? [], missing: await studio!.check(), commands: runtime.commands.filter((c) => c.id > after) });
+    return json({ ok: true, jobs: learner?.jobs ?? [], hiddenIds: trash.hiddenIds, missing: await studio!.check(), commands: runtime.commands.filter((c) => c.id > after) });
   });
 
   // ── 学歌准备 ──

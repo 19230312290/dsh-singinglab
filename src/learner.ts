@@ -113,6 +113,7 @@ function savedStamp(audio: string): string {
 
 export interface LearnerOptions {
   local?: LocalAudio;
+  assertWritable?: (id: string, queued?: boolean) => void;
   /** 学好的歌放这里（歌库目录） */
   songsDir: string;
   /** 记最近的学歌记录 */
@@ -237,6 +238,7 @@ export class Learner {
     this.shutdown.signal.throwIfAborted();
     const page = Math.max(1, Math.floor(req.page ?? 1));
     const id = learningId(req, page);
+    this.options.assertWritable?.(id);
     const active = this.jobs.find((j) => (j.state === 'queued' || j.state === 'running') &&
       (j.id === id || (j.bvid === req.bvid && j.page === page && j.take?.voice === req.take?.voice)));
     if (active) {
@@ -337,6 +339,7 @@ export class Learner {
     const lack = this.manualPlans.has(job) ? null : await this.options.check(job.take);
     this.ensureActive(job);
     if (lack) throw new Error(lack);
+    this.options.assertWritable?.(job.id, true);
     const library = new Library([this.options.songsDir]);
     const songs = await library.list();
     if (!job.relearn && job.take && songs.some(s => sameSource(s, job) && s.voiceId === job.take?.voice)) {

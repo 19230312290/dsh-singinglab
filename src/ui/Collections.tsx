@@ -91,7 +91,8 @@ export function ArrangeBar({ tools, albums, filtering }: { tools: Organizer; alb
   </div>;
 }
 
-export function AlbumGrid({ tools, sections, currentId, filtering, onOpen }: {
+export function AlbumGrid({ tools, sections, currentId, filtering, onOpen, onRemove }: {
+  onRemove: (album: AlbumGroup) => void;
   tools: Organizer; sections: Map<string, AlbumGroup[]>; currentId?: string; filtering: boolean; onOpen: (id: string) => void;
 }) {
   const { data, folder, disabled, selection, select, change, show } = tools;
@@ -185,6 +186,7 @@ export function AlbumGrid({ tools, sections, currentId, filtering, onOpen }: {
                     <button disabled={!i} onClick={() => move(id, albums[i - 1].key)}>上移</button>
                     <button disabled={i === albums.length - 1} onClick={() => move(id, albums[i + 1].key)}>下移</button>
                   </>}
+                  <button className="sl-danger-link" onClick={() => onRemove(album)}>删除歌曲</button>
                 </div>}
               </div>
             </>}

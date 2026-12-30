@@ -60,6 +60,17 @@ export const collectionStyle = `
 .sl-theme-night .sl-song-menu { background: rgba(22,34,65,.98); }
 .sl-song-menu button { display: block; text-align: left; border-radius: 10px; width: 100%; padding: 8px 12px; font-size: 13px; }
 .sl-version-tools { min-width: 0; }
+.sl-version-menu { position: relative; flex:none; }
+.sl-root .sl-version-menu .sl-song-menu { z-index: 5; top: auto; bottom: 100%; }
+.sl-root .sl-danger-link { color: #b4253c; }
+.sl-root.sl-theme-night .sl-danger-link { color: #ffadb8; }
+.sl-root .sl-trash-dialog { overflow-wrap: anywhere; line-height: 1.55; }
+.sl-root .sl-trash-dialog ul { padding-left: 20px; max-height: 22vh; overflow-y:auto; }
+.sl-root .sl-trash-dialog small { color: var(--ink-2); }
+.sl-root .sl-trash-confirm { background: #b22e47; color: white; }
+.sl-root .sl-trash-confirm:hover { background: #9b2038; }
+.sl-trash-undo { display:flex; align-items:center; flex-wrap:wrap; gap:8px; font-size:13px; padding:8px 5%; }
+.sl-root .sl-trash-undo button { font-weight:650; text-decoration:underline; padding:6px 8px; }
 .sl-version-rename, .sl-folder-retry { font-size: 13px; color: var(--ink); }
 .sl-folder-retry { margin-left: 8px; text-decoration: underline; }
 .sl-root .sl-collection-dialog { border: 1px solid rgba(128,170,240,.3); color: var(--ink); padding: 22px; font-size: 14px; overflow-wrap: anywhere;
