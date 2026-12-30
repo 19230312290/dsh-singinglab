@@ -13,7 +13,7 @@ interface Props {
 
 export function WallStage({ anchor, area, choice, scan, report }: Props) {
   const target = useMemo(() => wallSlot(choice, scan), [choice, scan]);
-  // No anchor while a single-song image/MV or the versions page owns the view.
+  // A single-song image or MV can temporarily own the view.
   if (!anchor || !choice.id || (!target && scan && !scan.busy)) return null;
   return <Stage anchor={anchor} area={area} target={target} report={report} />;
 }
@@ -31,6 +31,7 @@ function Stage({ anchor, area, target, report }: Pick<Props, 'area' | 'report'> 
     const layer = box.current!;
     const root = layer.parentElement!;
     const scroll = anchor.closest('.sl-lib-scroll');
+    const slot = anchor.closest('.sl-hero-slot');
     const place = () => {
       const bounds = anchor.getBoundingClientRect();
       const host = root.getBoundingClientRect();
@@ -41,13 +42,14 @@ function Stage({ anchor, area, target, report }: Pick<Props, 'area' | 'report'> 
         width: bounds.width * sx + 'px', height: bounds.height * sy + 'px',
         borderRadius: getComputedStyle(anchor.parentElement!).borderRadius,
       });
-      setActive(!document.hidden && bounds.bottom > host.top && bounds.top < host.bottom &&
+      setActive(!document.hidden && !slot?.classList.contains('is-away') && bounds.bottom > host.top && bounds.top < host.bottom &&
         bounds.width > 0 && bounds.height > 0);
     };
     place();
     const resize = new ResizeObserver(place);
     resize.observe(root);
     resize.observe(anchor);
+    if (slot) resize.observe(slot); // Restore the scrolled crop before first paint on return.
     scroll?.addEventListener('scroll', place, { passive: true });
     document.addEventListener('visibilitychange', place);
     return () => {

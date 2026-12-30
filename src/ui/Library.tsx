@@ -1,6 +1,6 @@
 /** 歌库：搜索、排序、封面网格；底下一条迷你播放条，点它回到正在播放。 */
 
-import React, { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { sourceKey } from '../songGroups';
 import { catalog, matchesVersion, namedSong, visibleAlbums } from '../collections';
 import { AlbumGrid, ArrangeBar, FolderPicker, SortPicker, useOrganizer } from './Collections';
@@ -27,12 +27,17 @@ export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroI
   const source = group?.sources.find(src => src.key === path?.source);
   const scroll = useRef<HTMLDivElement>(null);
   const positions = useRef([0, 0]);
+  const nextScroll = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (scroll.current && nextScroll.current !== null) scroll.current.scrollTop = nextScroll.current;
+    nextScroll.current = null;
+  }, [path]);
   const navigate = (album?: string, key?: string) => {
     const depth = source ? 2 : group ? 1 : 0;
     const next = key ? 2 : album ? 1 : 0;
     if (next > depth) positions.current[depth] = scroll.current?.scrollTop ?? 0;
+    nextScroll.current = next < depth ? positions.current[next] : 0;
     setPath(album ? { album, source: key } : undefined);
-    requestAnimationFrame(() => { if (scroll.current) scroll.current.scrollTop = next < depth ? positions.current[next] : 0; });
   };
 
   const currentId = s.current?.id ?? s.queue[s.index];
@@ -82,10 +87,8 @@ export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroI
   return (
     <div className="sl-library">
       <div className="sl-lib-scroll" ref={scroll}>
-      {group ? <Versions group={group} source={source} currentId={currentId} playing={s.playing}
-        onBack={back} onRoot={() => navigate()} onSource={src => navigate(group.key, src.key)} onPlay={play} onLearn={setPicking}
-        versions={data.versions} collectionName={folder.name}
-        renameDisabled={tools.disabled} onRename={song => tools.show({ kind: 'version', id: 'v:' + song.id, original: song.voice || song.voiceId || '未标注角色' })} /> : <>
+      {/* 保留横幅本身的尺寸和壁纸实例。进入来源页时只收起占位，返回时不必重新解码。 */}
+      <div className={'sl-hero-slot' + (group ? ' is-away' : '')} aria-hidden={!!group}>
       <section className="sl-hero" style={heroImage && !customHero ? { backgroundImage: `url(${heroImage})` } : undefined}>
         <WallSurface area="hero" />
         <div className="sl-hero-text">
@@ -108,6 +111,11 @@ export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroI
           </div>
         </div>
       </section>
+      </div>
+      {group ? <Versions group={group} source={source} currentId={currentId} playing={s.playing}
+        onBack={back} onRoot={() => navigate()} onSource={src => navigate(group.key, src.key)} onPlay={play} onLearn={setPicking}
+        versions={data.versions} collectionName={folder.name}
+        renameDisabled={tools.disabled} onRename={song => tools.show({ kind: 'version', id: 'v:' + song.id, original: song.voice || song.voiceId || '未标注角色' })} /> : <>
       <header className="sl-lib-head" ref={header}>
         <FolderPicker tools={tools} reset={() => { setQuery(''); setTab('mine'); }} />
         <div className="sl-lib-tools">

@@ -4,6 +4,9 @@ export const wallStyle = `
 .sl-wall-surface:not([data-render="default"]) { background:linear-gradient(145deg,#263752,#111f37); }
 .sl-wall-preview { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
 .sl-hero { isolation:isolate; }
+.sl-hero-slot { display:flow-root; }
+.sl-hero-slot.is-away { height:0; overflow:clip; visibility:hidden; }
+.sl-root:has(.sl-hero-slot.is-away) .sl-wall-surface[data-area="hero"] { visibility:hidden; }
 .sl-hero::before { z-index:-1; }
 /* The shared layer is below the transparent page. Never crossfade both
    panes over the host background while that layer is changing bounds. */
