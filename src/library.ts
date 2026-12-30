@@ -21,6 +21,8 @@ export interface Section { startSec: number; endSec: number; kind: string }
 
 /** 列表里每首歌的摘要（不带歌词、节拍这些大字段） */
 export interface SongSummary {
+  /** Opaque identity of this source and directory. Used only when confirming a removal. */
+  trashStamp?: string;
   id: string;
   title: string;
   artist: string;
@@ -95,7 +97,7 @@ function summarize(id: string, d: any, learnedAt: number): SongDetail {
 
 const brief = (s: SongDetail): SongSummary => ({
   voice: s.voice, voiceId: s.voiceId, page: s.page, localOrigin: s.localOrigin, vocalRoute: s.vocalRoute, preciseSeparation: s.preciseSeparation,
-  id: s.id, title: s.title, artist: s.artist, who: s.who, durationSec: s.durationSec,
+  trashStamp: s.trashStamp, id: s.id, title: s.title, artist: s.artist, who: s.who, durationSec: s.durationSec,
   alias: s.alias, audioReady: s.audioReady, sourceTitle: s.sourceTitle, bvid: s.bvid, hasLyrics: s.hasLyrics, keyShift: s.keyShift, learnedAt: s.learnedAt,
 });
 
@@ -156,7 +158,8 @@ interface Entry {
 export class Library {
   private byId = new Map<string, Entry>();
   private byDir = new Map<string, Entry>();
-  constructor(private dirs: string[], private readonly identities?: string) {}
+  constructor(private dirs: string[], private readonly identities?: string,
+    private readonly hidden: (id: string, stamp?: string) => boolean = () => false) {}
 
   // 旧本地歌曲的编号来自 song.json 的文件号。修音会原子替换这个文件，
   // 所以首次原地保存前，把旧编号绑定到原目录。外部歌包不能自报该编号。
@@ -206,11 +209,12 @@ export class Library {
   private async read(dir: string): Promise<Entry | null> {
     try {
       const file = join(dir, 'song.json');
-      const st = await lstat(file);
-      if (!st.isFile()) return null;
+      const [st, folder] = await Promise.all([lstat(file), lstat(dir, { bigint: true })]);
+      if (!st.isFile() || !folder.isDirectory()) return null;
       const audio = await audioIn(dir);
       if (!audio) return null;
-      const stamp = [st.ino, st.mtimeMs, st.size, audio].join(':');
+      const identity = [folder.dev, folder.ino || dir, folder.birthtimeNs].join(':');
+      const stamp = [identity, st.ino, st.mtimeMs, st.ctimeMs, st.size, audio].join(':');
       const cached = this.byDir.get(dir);
       if (cached?.stamp === stamp && cached.song.audioReady) return cached;
       const data = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
@@ -224,6 +228,7 @@ export class Library {
       const fileInfo = await lstat(audio);
       if (!fileInfo.isFile()) return null;
       song.audioReady = fileInfo.size > 0;
+      song.trashStamp = createHash('sha256').update(JSON.stringify([identity, sourceKey(song), song.voiceId, song.source])).digest('hex');
       song.alias = [name, basename(audio).slice(0, -4)].filter((s) => s !== id && s.toLowerCase() !== 'mix').join(' ');
       return { dir, audio, stamp, record: st.ino ? st.dev + ':' + st.ino : '', song };
     } catch {
@@ -249,6 +254,8 @@ export class Library {
         byId.set(id, e);
       }
     }
+    // Reserve duplicate IDs before filtering, so a hidden original never promotes a copy.
+    for (const [id, entry] of byId) if (this.hidden(id, entry.song.trashStamp)) byId.delete(id);
     if (dirs === this.dirs) {
       this.byId = byId;
       this.byDir = byDir;
@@ -259,9 +266,19 @@ export class Library {
   private async locate(id: string): Promise<Entry | null> {
     if (!validId(id)) return null;
     const hit = this.byId.get(id);
-    if (hit && (await lstat(hit.dir).catch(() => null))?.isDirectory() && await this.read(hit.dir) === hit) return hit;
+    if (hit && !this.hidden(id, hit.song.trashStamp) && (await lstat(hit.dir).catch(() => null))?.isDirectory() && await this.read(hit.dir) === hit) return hit;
     await this.list();
     return this.byId.get(id) ?? null;
+  }
+
+  assertAvailable(id: string) {
+    if (this.hidden(id)) throw new Error('此版本在回收站，请先恢复再试');
+  }
+
+  async canRestore(items: { id: string; stamp: string }[]) {
+    const raw = new Library(this.dirs, this.identities);
+    const all = await raw.list();
+    return items.every(item => all.some(song => song.id === item.id && song.trashStamp === item.stamp && song.audioReady));
   }
 
   async detail(id: string): Promise<SongDetail | null> {
@@ -278,7 +295,7 @@ export class Library {
     if (!validId(id)) return null;
     if (!this.byId.has(id)) await this.list();
     let entry = this.byId.get(id);
-    if (!entry || sourceKey({ ...entry.song, id }) !== source) return null;
+    if (!entry || this.hidden(id, entry.song.trashStamp) || sourceKey({ ...entry.song, id }) !== source) return null;
     const folder = await lstat(entry.dir).catch(() => null);
     if (!folder) {
       // 目录改名后只接受原来那份 song.json，不能把另一份同源副本当作它。

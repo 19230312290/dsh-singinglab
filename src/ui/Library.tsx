@@ -7,6 +7,7 @@ import { SourceDialog, WebSearch, useSearchKeys, type SourceChoice } from './Sou
 import { sourceKey } from '../songGroups';
 import { catalog, matchesVersion, namedSong, visibleAlbums } from '../collections';
 import { AlbumGrid, ArrangeBar, FolderPicker, SortPicker, useOrganizer } from './Collections';
+import { Restore, TrashDialog, type Removal } from './Trash';
 import { Versions } from './Versions';
 import { LocalImport } from './LocalImport';
 import { LearnConfirm } from './LearnConfirm';
@@ -31,6 +32,7 @@ export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroI
   const { shown, sections } = useMemo(() => visibleAlbums(groups, data, q), [groups, data, q]);
   const playlist = useMemo(() => shown.flatMap(group => group.versions.filter(song => !q || matchesVersion(song, data, q))), [shown, data, q]);
   const [path, setPath] = useState<{ album: string; source?: string }>();
+  const [removal, remove] = useState<Removal>();
   const group = path && groups.find(g => g.key === path.album);
   const source = group?.sources.find(src => src.key === path?.source);
   const scroll = useRef<HTMLDivElement>(null);
@@ -55,7 +57,7 @@ export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroI
   const [picking, setPicking] = useState<Hit | null>(null);
   const back = () => navigate(source ? group?.key : undefined);
   useEffect(() => {
-    if (!picking && !group) return;
+    if (removal || (!picking && !group)) return;
     const handle = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
         document.querySelector('.sl-learn-confirm[aria-busy="true"]') || scroll.current?.closest('[inert]') ||
@@ -138,7 +140,8 @@ export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroI
         </div>
       </section>
       </div>
-      {group ? <Versions group={group} source={source} currentId={currentId} playing={s.playing}
+      {s.trashToken && <Restore token={s.trashToken} busy={!!s.savingCollections} />}
+      {group ? <Versions onRemove={version => remove({ album: group, version, revision: data.revision })} group={group} source={source} currentId={currentId} playing={s.playing}
         onBack={back} onRoot={() => navigate()} onSource={src => navigate(group.key, src.key)} onPlay={play} onLearn={setPicking}
         versions={data.versions} collectionName={folder.name}
         renameDisabled={tools.disabled} onRename={song => tools.show({ kind: 'version', id: 'v:' + song.id, original: song.voice || song.voiceId || '未标注角色' })} /> : <>
@@ -192,7 +195,7 @@ export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroI
               <button className="sl-btn sl-btn-primary" onClick={() => void searchBili()}><Icon name="search" size={16} /> 去 B 站找来让她学</button>
             </div>
           ) : null}
-          <AlbumGrid tools={tools} sections={sections} currentId={currentId} filtering={!!query.trim() || !!q} onOpen={id => navigate(id)} />
+          <AlbumGrid onRemove={album => remove({ album, revision: data.revision })} tools={tools} sections={sections} currentId={currentId} filtering={!!query.trim() || !!q} onOpen={id => navigate(id)} />
         </>
       )}
       </>}
@@ -200,6 +203,10 @@ export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroI
       </div>
       <MiniBar onOpen={onOpenNow} />
       {tools.overlay}
+      {removal && <TrashDialog target={removal} dismiss={() => remove(undefined)} done={() => {
+        remove(undefined);
+        if (removal.version && source?.versions.length === 1) navigate(group?.versions.length === 1 ? undefined : group?.key);
+      }} />}
       {choice && <SourceDialog choice={choice} close={() => setChoice(undefined)} search={searchBili} onLocal={local}
         select={hit => { setChoice(undefined); setPicking(hit); }} />}
       {importing && <LocalImport onClose={() => setImporting(false)} onSelect={hit => { setImporting(false); setPicking(hit); }} />}
