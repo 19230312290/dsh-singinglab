@@ -5,14 +5,18 @@
 <p align="center">
   <a href="./docs/guide.md#start"><b>首次使用</b></a> ·
   <a href="./docs/vocal-editor.md">逐句换唱</a> ·
-  <a href="./docs/collections.md">整理歌库（开发版）</a> ·
+  <a href="./docs/collections.md">整理歌库</a> ·
   <a href="./docs/first-snow.csv">分唱表</a> ·
-  <a href="https://github.com/19230312290/dsh-singinglab/releases/tag/v0.0.3-local.10">下载插件</a>
+  <a href="https://github.com/19230312290/dsh-singinglab/releases/tag/v0.0.3-local.17">下载插件</a>
 </p>
 
 # 下一句，谁来接？
 
-**SingingLab** 是 **DeepSeek Harness** 的本地翻唱插件。用自己的 RVC 声音模型，像给剧本选角一样，给每句歌词挑主唱。
+**SingingLab** 是 **DeepSeek Harness** 的本地翻唱插件。选一段有权使用的音频，导入自己的 RVC 声音模型，就能让不同角色轮流接唱。
+
+**[下载 local.17 桌面安装包](https://github.com/19230312290/dsh-singinglab/releases/download/v0.0.3-local.17/dsh-singinglab-0.0.3-local.17.tgz)**　·　[安装和升级](./docs/guide.md#start)　·　[本版更新](./CHANGELOG.md)　·　[GitHub Packages](https://github.com/users/19230312290/packages/npm/package/dsh-singinglab)
+
+已装旧版的用户请先[备份歌库和设置](./docs/guide.md#versions)。桌面端只需安装上面的 `.tgz`，重启 DSH NEXT 后打开「唱歌」。插件不附带角色模型。
 
 **小雪**唱完「车站的钟慢了半拍」，**青岚**接一句「你把手伸出窗外」。话筒回到小雪手里时，再帮她把唱得轻的字托起来。
 
@@ -21,17 +25,20 @@
   <img src="./.github/media/first-snow.gif" width="100%" alt="《初雪来信》逐句换唱演示。选中第二句，把选段角色从小雪换成青岚，再选中第三句，将小雪的弱字从 0% 调到 45%。">
 </picture>
 
-*《初雪来信》 · [local.11 源码版](./docs/vocal-editor.md#build) · [静态图](./.github/media/first-snow.png)*<br>
+*《初雪来信》 · [逐句换唱教程](./docs/vocal-editor.md) · [静态图](./.github/media/first-snow.png)*<br>
 *动图录自专业修音界面。台词为原创示例，角色名、波形和音高均为演示数据。*
 
-## 想试试？选一个起点
+## 第一首歌怎么学
 
-- **先唱一首**　[下载 local.10 桌面安装包](https://github.com/19230312290/dsh-singinglab/releases/download/v0.0.3-local.10/dsh-singinglab-0.0.3-local.10.tgz) · [安装与选模型](./docs/guide.md#start)<br>
-  从 B 站选歌，换个声音翻唱，跟着同步歌词听一遍，再配上喜欢的 MV。
-- **像动图里那样接唱**　[构建 local.11 源码版](./docs/vocal-editor.md#build) · [打开示例分唱表](./docs/first-snow.csv)<br>
-  把表里的小雪和青岚换成你声音库里的名字，按自己的歌调整时间和歌词，再到「专业修音 → 台词」导入。
+打开「唱歌 → 学新歌」，选一种来源。第一次使用，先点齿轮「学歌设置」准备环境、导入角色。引导可以跳过，以后还能重看。
 
-> 公开安装包 local.10 还没有动图里的逐句换唱。两个版本共用歌库和设置，切换前请[先备份](./docs/guide.md#versions)。
+| 手上有什么 | 接下来怎么做 |
+| --- | --- |
+| 本地 MP4 | 拖入文件，有多条音轨时先试听再选。只提取声音，画面不会自动设为 MV。 |
+| B 站视频链接或 BV 号 | 直接粘贴到歌库搜索框。多集视频可以核对分 P、标题和时长，再改选要学的一集。 |
+| 只记得歌名 | 在搜索框输入关键词并按回车。没找到时点「去 B 站网页搜」。若内嵌页不可用，可以复制视频地址回来。 |
+
+确认入库歌名和角色后点「开始学歌」。想试试动图里的接唱，打开[示例分唱表](./docs/first-snow.csv)，换成自己的角色名、时间和歌词，在「专业修音 → 台词」里导入。
 
 ## 换人的那一秒，值得多听一遍
 
@@ -47,9 +54,11 @@
 
 ## 把要练的歌放在一起
 
-开发版可以把同一首歌放进「日语歌」和「待修音」两个文件夹。点封面上的爱心收藏，点「···」改歌名或整理版本。选好文件夹，拖出想听的顺序，再点「顺序播放」或「随机播放」，队列就只取这个文件夹里的歌。
+可以把同一首歌放进「日语歌」和「待修音」两个文件夹。点封面上的爱心收藏，点「···」改歌名或整理版本。选好文件夹，拖出想听的顺序，再点「顺序播放」或「随机播放」，队列就只取这个文件夹里的歌。
 
-歌曲和演唱版本能分别改名，原名也能搜到。删除文件夹会保留全部歌曲。公开安装包 local.10 暂无这些操作。[看歌库整理步骤和备份方法 →](./docs/collections.md)
+歌曲和演唱版本能分别改名，原名也能搜到。点某个角色旁的「定位文件」，可以在 Windows 资源管理器里选中这一版的成品。
+
+删除文件夹会保留歌曲。角色行的「删除此版本」只移走这一版，歌曲卡片的「删除歌曲」会移走整首歌的全部版本。两种操作都需要确认，可在歌库点「撤销上次删除」。原文件保留在磁盘上。[看歌库整理步骤和备份方法 →](./docs/collections.md)
 
 ## 同一首歌，留几种唱法
 
@@ -67,14 +76,18 @@
 
 ## 给歌库和播放器换一幅风景
 
-开发版支持本机 Wallpaper Engine 订阅。点首页右上角的「场景设置」换横幅，或从播放卡片的「画面 → 场景设置」换播放页背景。两处可以共用一张壁纸，分别调整人物位置。共用时切页会接着播放，换不同壁纸时会先显示预览或保留上一幅画面。播放 MV 时，壁纸会让出画面。
+点横幅的「进入播放页」只打开页面。原来暂停的歌会停在原处，正在播放的歌会接着唱。
 
-没有安装 Wallpaper Engine 也能照常用原来的白天和雨夜。视频、实时场景和本地网页的支持范围各有不同，依赖第三方脚本的网页会尝试备用视频或预览图。公开安装包 local.10 暂无此入口。[查看设置方法与兼容范围 →](./docs/wallpapers.md)
+如果你有本机 Wallpaper Engine 订阅，点首页右上角的「场景设置」换横幅，或从播放卡片的「画面 → 场景设置」换播放页背景。两处可以共用一张壁纸，分别调整人物位置。共用时切页会接着播放，换不同壁纸时会先显示预览或保留上一幅画面。播放 MV 时，壁纸会让出画面。
+
+没有安装 Wallpaper Engine 也能照常用原来的白天和雨夜。视频、实时场景和本地网页的支持范围各有不同，依赖第三方脚本的网页会尝试备用视频或预览图。[查看设置方法与兼容范围 →](./docs/wallpapers.md)
 
 ## 项目与维护
 
+需要在项目中集成时，使用 GitHub Packages 上的 `@19230312290/dsh-singinglab@0.0.3-local.17`。[配置 npm 注册表](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry)。它与桌面包共用插件标识和歌库，只安装其中一个。
+
 [维护手册](./docs/maintenance.md) · [自动检查](https://github.com/19230312290/dsh-singinglab/actions) · [最近的改动](https://github.com/19230312290/dsh-singinglab/commits/main/)
 
-这个分支由 [NeimuyukiYo](https://github.com/19230312290) 维护。感谢 [luckui/dsh-singinglab](https://github.com/luckui/dsh-singinglab) 提供原始插件、播放器场景和学歌流程。插件沿用 [MIT 许可](./LICENSE)，推理引擎和模型来源分别见 [第三方声明](./engine/NOTICE.md) 与 [模型目录](./assets/catalog.json)。
+这个分支由 [NeimuyukiYo](https://github.com/19230312290) 维护。感谢 [luckui/dsh-singinglab](https://github.com/luckui/dsh-singinglab) 提供原始插件、播放器场景和学歌流程。插件沿用 [MIT 许可](./LICENSE)，推理引擎和模型来源分别见 [第三方声明](./engine/NOTICE.md) 与 [模型目录](./assets/catalog.json)。[壁纸组件许可](./docs/wallpaper-licenses.md) 单独列出。
 
 仓库不附带歌库、角色模型或翻唱成品。请使用已获许可的声音、歌曲和画面，分享作品前确认各项素材的使用范围。
