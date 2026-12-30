@@ -8,9 +8,7 @@ export const wallStyle = `
 .sl-hero-slot.is-away { height:0; overflow:clip; visibility:hidden; }
 .sl-root:has(.sl-hero-slot.is-away) .sl-wall-surface[data-area="hero"] { visibility:hidden; }
 .sl-hero::before { z-index:-1; }
-/* The shared layer is below the transparent page. Never crossfade both
-   panes over the host background while that layer is changing bounds. */
-.sl-root:has(.sl-wall-anchor[data-selected]) .sl-pane { transition:none; transform:none; }
+/* The shared wallpaper stays opaque while UI controls fade above it. */
 .sl-root :is(.sl-hero,.sl-scene):has(> .sl-wall-anchor[data-custom]) { background:transparent; }
 .sl-root:not(:has(.sl-wall-surface)) :is(.sl-hero,.sl-scene):has(> .sl-wall-anchor[data-custom]) {
   background:linear-gradient(145deg,#263752,#111f37);

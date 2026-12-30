@@ -2,9 +2,11 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { getEngine } from './engine';
 import { controls, wallOrder, type WallMode } from './wallRender';
 import { createWallFrame } from './wallRenderFrame';
-import type { WallSettings, WallStatus } from './wallSettings';
+import type { WallArea, WallSettings, WallStatus } from './wallSettings';
+import { playerMotion } from './usePlayerMotion';
 
 interface Props {
+  area: WallArea;
   settings: WallSettings;
   active: boolean;
   onStatus: (status: WallStatus) => void;
@@ -17,7 +19,7 @@ export function WallpaperView(props: Props) {
 
 // A change of project releases the old media element or frame. Adjusting a
 // slider only updates CSS or the existing renderer, without reloading media.
-function Layer({ settings, active, onStatus }: Props) {
+function Layer({ area, settings, active, onStatus }: Props) {
   const project = settings.project!;
   const [step, setStep] = useState(0);
   const [ready, setReady] = useState(false);
@@ -178,6 +180,24 @@ function Layer({ settings, active, onStatus }: Props) {
   }, [mode, paused, ready, mouse, parallax]);
 
   const { zoom, x, y, blur, brightness, contrast, saturation, mask, fit } = settings;
+  const transform = 'translate(' + x + '%, ' + y + '%) scale(' + zoom * (parallax && mode === 'scene' ? 1.05 : 1) + ')';
+  const filter = 'brightness(' + brightness + ') contrast(' + contrast + ') saturate(' + saturation + ') blur(' + blur + 'px)';
+  const pose = useRef({ area, transform, filter });
+  const tween = useRef<Animation>();
+  useLayoutEffect(() => {
+    const before = pose.current;
+    pose.current = { area, transform, filter };
+    const el = host.current;
+    if (!el || before.area === area || !ready || !el.animate ||
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    // A shared renderer can have two independent crops. Interpolate the crop
+    // with the stage boundaries, without delaying live adjustments in settings.
+    if (before.transform === transform && before.filter === filter) return;
+    const from = tween.current?.playState === 'running' ? getComputedStyle(el) : before;
+    const start = { transform: from.transform, filter: from.filter };
+    tween.current?.cancel();
+    tween.current = el.animate([start, { transform, filter }], playerMotion);
+  }, [area, ready, transform, filter]);
   useLayoutEffect(() => {
     const el = host.current;
     const frame = el?.querySelector('iframe');
@@ -198,8 +218,7 @@ function Layer({ settings, active, onStatus }: Props) {
     style={{ position: 'absolute', inset: 0, overflow: 'hidden', pointerEvents: 'none', background: '#0e1726', opacity: ready ? 1 : 0 }}>
     <div ref={host} className="sl-wall-content" style={{
       position: 'absolute', inset: 0, transition: 'translate .2s ease-out',
-      transform: 'translate(' + x + '%, ' + y + '%) scale(' + zoom * (parallax && mode === 'scene' ? 1.05 : 1) + ')',
-      filter: 'brightness(' + brightness + ') contrast(' + contrast + ') saturate(' + saturation + ') blur(' + blur + 'px)',
+      transform, filter,
       objectFit: fit,
     }} />
     <div style={{ position: 'absolute', inset: 0, background: 'black', opacity: mask }} />

@@ -22,11 +22,22 @@ interface Props { spec: SceneSpec; song: SongDetail | null }
 export function SceneView({ spec, song }: Props) {
   const { visible } = useWalls();
   const custom = useWallBackground('player');
-  const drawWorld = visible === 'player' && !custom;
+  const [outgoing, setOutgoing] = useState(false);
+  const drawWorld = (visible === 'player' || outgoing) && !custom;
   const box = useRef<HTMLDivElement>(null);
   const world = useRef<HTMLDivElement>(null);
   const [p, setP] = useState<Placement | null>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
+
+  // The default illustration must survive the reverse animation. Release its
+  // render loop as soon as the pane has faded or a different scene takes over.
+  useEffect(() => {
+    if (visible === 'player') { setOutgoing(!custom); return; }
+    const fades = box.current?.closest('.sl-pane')?.getAnimations?.() ?? [];
+    let live = true;
+    void Promise.allSettled(fades.map(a => a.finished)).then(() => { if (live) setOutgoing(false); });
+    return () => { live = false; };
+  }, [visible, custom]);
 
   useLayoutEffect(() => {
     const el = box.current;

@@ -64,12 +64,12 @@ function Stage({ anchor, area, target, report }: Pick<Props, 'area' | 'report'> 
     return () => report(area);
   }, [area, result, target, report]);
 
-  // The last renderer stays visible but paused during slow loads. A decoded
-  // target preview can cover it immediately, even before the new player starts.
+  // A preview may use a different crop. Keep the outgoing renderer visible
+  // until the incoming renderer has submitted an actual frame.
   const slots = handoff(shown, target);
   return <div ref={box} className="sl-wall-surface" aria-hidden data-render={mode} data-area={area}>
-    {slots.map(slot => <Renderer key={slot.key} slot={slot} current={slot === target}
-      active={active} pending={mode === 'loading'} publish={status => {
+    {slots.map(slot => <Renderer key={slot.key} area={area} slot={slot} current={slot === target}
+      active={active} pending={!shown && mode === 'loading'} publish={status => {
         setResult({ key: slot.key, status });
         if (status.mode === 'default') setShown(undefined);
         else if (status.mode !== 'loading') setShown(slot);
@@ -77,8 +77,8 @@ function Stage({ anchor, area, target, report }: Pick<Props, 'area' | 'report'> 
   </div>;
 }
 
-function Renderer({ slot, current, active, pending, publish }: {
-  slot: Slot; current: boolean; active: boolean; pending: boolean; publish: (status: WallStatus) => void;
+function Renderer({ area, slot, current, active, pending, publish }: {
+  area: WallArea; slot: Slot; current: boolean; active: boolean; pending: boolean; publish: (status: WallStatus) => void;
 }) {
   const [status, setStatus] = useState<WallStatus>({ mode: 'loading' });
   const { settings } = slot;
@@ -93,6 +93,6 @@ function Renderer({ slot, current, active, pending, publish }: {
       background: 'url("' + preview + '") center / ' + (settings.fit === 'fill' ? '100% 100%' : settings.fit) + ' no-repeat',
       transform: 'translate(' + settings.x + '%, ' + settings.y + '%) scale(' + settings.zoom + ')',
     }} />}
-    <WallpaperView settings={settings} active={current && active} onStatus={setStatus} />
+    <WallpaperView area={area} settings={settings} active={current && active} onStatus={setStatus} />
   </>;
 }
