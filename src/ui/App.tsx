@@ -10,6 +10,7 @@ import { preference } from './studioPrefs';
 import { StudioPanel } from './Studio';
 import { Editor } from './Editor';
 import { NowPlaying } from './NowPlaying';
+import { usePlayerMotion } from './usePlayerMotion';
 import type { SceneSpec, Theme } from './scene';
 
 const sceneCache = new Map<Theme, SceneSpec>();
@@ -63,6 +64,7 @@ function useTheme(): [Theme, ThemePref, () => void] {
 export function App() {
   const engine = getEngine();
   const [view, setView] = useState<'library' | 'now'>(() => (engine.state.current ? 'now' : 'library'));
+  const root = usePlayerMotion(view);
   const [theme, pref, cycleTheme] = useTheme();
   const studioOpen = useSyncExternalStore(engine.subscribe, () => engine.state.studioOpen);
   const [auto] = useState(() => preference('auto'));
@@ -106,7 +108,7 @@ export function App() {
   const bg = spec ? api.assetUrl(spec.blurred ?? spec.image) : null;
 
   return (
-    <div className={`sl-root sl-view-${view} sl-theme-${theme}`}>
+    <div ref={root} className={`sl-root sl-view-${view} sl-theme-${theme}`}>
       <WallProvider visible={view === 'library' ? 'hero' : 'player'}>
       <div className="sl-libbg" aria-hidden style={bg ? { backgroundImage: `url(${bg})` } : undefined} />
       <div className="sl-views">

@@ -40,7 +40,9 @@ export function NowPlaying({ active, spec, onBack, theme, onTheme }: Props) {
           <Icon name="pause" size={18} />
         </button>
       ) : null}
-      <button className="sl-back" onClick={onBack} title="回到歌库"><Icon name="down" /></button>
+      <button className="sl-back sl-library-back" onClick={onBack} title="回到歌库" aria-label="回到歌库">
+        <Icon name="down" size={20} /><span>歌库</span>
+      </button>
       {!song && !state.loading ? (
         <div className="sl-player-empty">
           {state.error && <div role="alert">{state.error}</div>}
@@ -63,7 +65,7 @@ export function NowPlaying({ active, spec, onBack, theme, onTheme }: Props) {
         <div className="sl-card-head" {...grip}>
           <MiniDisc id={id} />
           <div className="sl-card-meta">
-            <div className="sl-title" title={song?.title}>{song?.title ?? (state.loading ? '……' : '还没放歌')}</div>
+            <div className="sl-title" title={song?.title} tabIndex={0}>{song?.title ?? (state.loading ? '……' : '还没放歌')}</div>
             <div className="sl-artist">
               {song?.voice || song?.artist || '未知歌手'}
               {song?.who ? <span className="sl-who"> · {song.who}</span> : null}
