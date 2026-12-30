@@ -105,5 +105,5 @@ python -B -m unittest discover -s tests -v
 
 1. 先核对 [Releases](https://github.com/19230312290/dsh-singinglab/releases)、`package.json` 和 `git status -sb`。新版本要同时更新包版本、依赖锁根版本、README 下载指引及 [CHANGELOG](../CHANGELOG.md)。可用 `npm version --no-git-tag-version` 加目标版本号同步两个版本字段。
 2. 在干净副本里运行完整检查及试听，合入后确认 main 的提交号。执行 `npm pack`，检查 tgz 内有网页、宿主、引擎、许可和说明，没有模型、私人歌库和凭据。用独立测试环境做一次安装、开歌、试听与保存。
-3. 将测试通过的 tgz 放到固定目录，计算 SHA-256，确认发布目标是个人仓库。正式发布时为已验证的 main 提交创建同版本标签和 GitHub Release。GitHub Packages 和 npm 是独立渠道，按需单独处理。
+3. 为已验证的 main 提交创建同版本标签。桌面安装包保留 `dsh-singinglab`。只有 [GitHub Packages](https://github.com/users/19230312290/packages/npm/package/dsh-singinglab) 使用 `@19230312290/dsh-singinglab`。在独立副本里调整包名、Cordis 的两个模块名和网页模块加载名，保留插件 ID、路由与数据目录。分别验证两个包能加载，再计算 SHA-256。发布后，从 [Release](https://github.com/19230312290/dsh-singinglab/releases) 下载附件，从 GitHub Packages 拉取指定版本，逐项比对校验值。两个包只选一个安装。
 4. 发现回归时，未提交的改动先看差异。仅取消暂存可用 `git restore --staged -- 文件路径`，文件内容仍在。已合入的改动可在新分支 `git revert 提交号`，测试后通过 PR 回退。已安装版本还要换回旧 tgz，必要时恢复同版本歌库备份，避免旧版覆盖新版数据。

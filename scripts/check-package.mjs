@@ -12,6 +12,8 @@ const files = new Set(pack.files.map(f => f.path));
 const required = [
   'lib/index.js', 'lib/agent.js', 'lib/client.js', 'package.json', 'cordis.patch.yml',
   'assets/catalog.json', 'assets/sing/edit_worker.py', 'assets/sing/phrase_voice.py',
+  'lib/wall-scene.js', 'docs/wallpaper-licenses.md', 'docs/collections.md', 'docs/wallpapers.md',
+  '.github/media/first-snow.gif', '.github/media/first-snow.png', 'CHANGELOG.md',
   'engine/requirements.txt', 'engine/NOTICE.md', 'engine/applio/LICENSE', 'engine/msst/LICENSE',
   'README.md', 'LICENSE', 'docs/guide.md', 'docs/vocal-editor.md', 'docs/first-snow.csv',
 ];

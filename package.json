@@ -1,7 +1,7 @@
 {
   "name": "dsh-singinglab",
-  "version": "0.0.3-local.11",
-  "description": "DeepSeek Harness 本地 RVC 翻唱插件，支持角色版本、逐句换唱、专业修音和同步 MV。",
+  "version": "0.0.3-local.17",
+  "description": "DeepSeek Harness 本地 RVC 翻唱插件，支持本地 MP4 与 B 站选歌、逐句换唱、专业修音和同步 MV。",
   "type": "module",
   "license": "MIT",
   "author": "luckui",
@@ -18,7 +18,7 @@
     "./package.json": "./package.json"
   },
   "main": "./lib/index.js",
-  "files": ["lib", "assets", "engine", "cordis.patch.yml", "README.md", "CHANGELOG.md", "docs", "!**/__pycache__/**", "!**/*.pyc"],
+  "files": ["lib", "assets", "engine", "cordis.patch.yml", "README.md", "CHANGELOG.md", "docs", ".github/media/first-snow.gif", ".github/media/first-snow.png", "!**/__pycache__/**", "!**/*.pyc"],
   "keywords": ["deepseek-harness", "dsh", "dsh-plugin", "music-player", "singing", "rvc"],
   "dsh": {
     "bundle": {
