@@ -12,6 +12,7 @@ import { LearnConfirm } from './LearnConfirm';
 import { api, type Hit, type SongSummary } from './api';
 import { getEngine } from './engine';
 import { WallSurface, useWallBackground } from './Wallpapers';
+import { configured, preference, remember } from './studioPrefs';
 import { Icon } from './icons';
 
 interface Result { q: string; page: number; hits: Hit[]; loading: boolean; more?: boolean; error?: string }
@@ -161,6 +162,7 @@ export function Library({ onOpenNow, heroImage, onLocal }: { onOpenNow: () => vo
           <SortPicker tools={tools} />
         </div>
       </header>
+      <FirstTip />
 
       {(tools.error || s.collectionWarning) && <div className="sl-version-note" role="alert">{tools.error || s.collectionWarning}
         <button className="sl-folder-retry" onClick={() => void engine.refresh()}>刷新</button></div>}
@@ -201,6 +203,29 @@ export function Library({ onOpenNow, heroImage, onLocal }: { onOpenNow: () => vo
       {picking ? <LearnConfirm hit={picking} onClose={() => setPicking(null)} /> : null}
     </div>
   );
+}
+
+function FirstTip() {
+  const engine = getEngine();
+  const [visible, show] = useState(false);
+  useEffect(() => {
+    if (preference('home')) return;
+    let live = true;
+    api.setup().then(s => {
+      if (!live || preference('home')) return;
+      if (configured(s, engine.state.songs.length)) {
+        remember('home');
+        remember('guide');
+      } else show(true);
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [engine]);
+  if (!visible || engine.state.studioOpen || engine.state.songs.length || preference('home')) return null;
+  return <aside className="sl-first-tip">
+    <span>第一次学歌？点「学歌设置」选默认演唱角色，之后随时可以回来改。</span>
+    <button onClick={() => { remember('home'); show(false); engine.openStudio(); }}>去设置</button>
+    <button onClick={() => { remember('home'); show(false); }}>知道了</button>
+  </aside>;
 }
 
 function BiliResults({ result, onClose, paste, onOpen, search, onLocal }: {

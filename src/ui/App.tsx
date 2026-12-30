@@ -6,6 +6,7 @@ import { getEngine } from './engine';
 import { LearnPill } from './Learning';
 import { WallProvider, SceneButton } from './Wallpapers';
 import { Library } from './Library';
+import { preference } from './studioPrefs';
 import { StudioPanel } from './Studio';
 import { Editor } from './Editor';
 import { NowPlaying } from './NowPlaying';
@@ -63,18 +64,19 @@ export function App() {
   const engine = getEngine();
   const [view, setView] = useState<'library' | 'now'>(() => (engine.state.current ? 'now' : 'library'));
   const [theme, pref, cycleTheme] = useTheme();
-  const [studioOpen, setStudioOpen] = useState(false);
-  const studioAsk = useSyncExternalStore(engine.subscribe, () => engine.state.studioAsk);
+  const studioOpen = useSyncExternalStore(engine.subscribe, () => engine.state.studioOpen);
+  const [auto] = useState(() => preference('auto'));
+  const [manual, setManual] = useState(!auto);
   const editing = useSyncExternalStore(engine.subscribe, () => engine.state.editing);
-  useEffect(() => { if (studioAsk) setStudioOpen(true); }, [studioAsk]);
   const spec = useScene(theme);
 
   useEffect(() => { engine.startJobs(); }, [engine]);
   // 面板挂载 = 人在「唱歌」页面；离开后由全局迷你播放条（shell.overlay）接手暂停键
   useEffect(() => {
     engine.setPanelOpen(true);
+    if (auto) engine.openStudio();
     return () => engine.setPanelOpen(false);
-  }, [engine]);
+  }, [engine, auto]);
   useEffect(() => {
     if (view !== 'library') return;
     const refresh = () => { void engine.refresh(); };
@@ -87,7 +89,7 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       if (e.defaultPrevented || el?.closest('input, textarea, select, [role="slider"]') || el?.isContentEditable) return;
-      if (!document.querySelector('.sl-root') || document.querySelector('.sl-editor, .sl-lyric-dialog, .sl-display-dialog, .sl-bili-dialog, .sl-wall-panel')) return;
+      if (!document.querySelector('.sl-root') || document.querySelector('.sl-studio, .sl-learn-confirm, .sl-editor, .sl-lyric-dialog, .sl-display-dialog, .sl-bili-dialog, .sl-wall-panel')) return;
       if (e.code === 'Space' && el?.closest('button')) return;
       if (e.code === 'Space') {
         e.preventDefault();
@@ -120,7 +122,7 @@ export function App() {
         <LearnPill />
       </div>
       </WallProvider>
-      <StudioPanel open={studioOpen} onClose={() => setStudioOpen(false)} />
+      <StudioPanel open={studioOpen} manual={manual} onClose={() => { engine.closeStudio(); setManual(true); }} />
       {editing ? <Editor key={editing} id={editing} onClose={() => engine.openEditor(null)} /> : null}
     </div>
   );

@@ -5,6 +5,7 @@
  * 配方、模型货架收在「高级」里，给愿意折腾的人。
  */
 
+import { configured, preference, remember } from './studioPrefs';
 import React, { useEffect, useRef, useState } from 'react';
 import { getEngine } from './engine';
 import { Icon } from './icons';
@@ -35,8 +36,27 @@ export const strengths = [[.75, '自然'], [.85, '均衡'], [.95, '更像角色'
 
 const gb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(b / 1e6))} MB`);
 
-export function StudioPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function StudioPanel({ open, onClose, manual }: { open: boolean; manual: boolean; onClose: () => void }) {
   const [s, setS] = useState<StudioState | null>(null);
+  const [auto, setAuto] = useState(() => preference('auto'));
+  const [step, setStep] = useState(-1);
+  const panel = useRef<HTMLDivElement>(null);
+  const checked = useRef(false);
+  useEffect(() => {
+    if (!open) { checked.current = false; setStep(-1); return; }
+    if (!manual || checked.current) return;
+    remember('home');
+    if (!s || preference('guide')) return;
+    checked.current = true;
+    if (configured(s, getEngine().state.songs.length)) remember('guide');
+    else setStep(0);
+  }, [s, open, manual]);
+  useEffect(() => {
+    if (step < 0) return;
+    const target = step === 0 ? '.sl-voices' : step === 1 ? '.sl-voice-settings' : '.sl-studio-head';
+    panel.current?.querySelector(target)?.scrollIntoView({ block: 'center' });
+  }, [step]);
+  const finish = () => { remember('guide'); setStep(-1); };
   const [advanced, setAdvanced] = useState(false);
   const [msg, setMsg] = useState('');
   const [saving, setSaving] = useState(false);
@@ -98,7 +118,7 @@ export function StudioPanel({ open, onClose }: { open: boolean; onClose: () => v
   const close = () => { setMsg(''); setError(''); onClose(); };
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.isComposing) { e.preventDefault(); close(); } };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
@@ -128,7 +148,7 @@ export function StudioPanel({ open, onClose }: { open: boolean; onClose: () => v
 
   return (
     <div className="sl-modal sl-studio-wrap" onClick={close}>
-      <div className="sl-studio" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="学歌设置">
+      <div ref={panel} className="sl-studio" data-guide={step} onClick={(e) => e.stopPropagation()} role="dialog" aria-label="学歌设置">
         <div className="sl-studio-head">
           <div>
             <div className="sl-studio-title">学歌设置</div>
@@ -136,6 +156,20 @@ export function StudioPanel({ open, onClose }: { open: boolean; onClose: () => v
           </div>
           <button className="sl-ctl sl-small" onClick={close} aria-label="关闭学歌设置"><Icon name="close" size={18} /></button>
         </div>
+        <div className="sl-studio-entry">
+          <label><input type="checkbox" checked={auto} onChange={e => {
+            setAuto(e.target.checked);
+            if (!remember('auto', e.target.checked)) setError('无法保存到本机，这个选择只在本次使用期间有效。');
+          }} />进入唱歌页时自动打开学歌设置</label>
+          {s?.mode === 'recipe' && step < 0 && <button onClick={() => setStep(0)}>重新查看引导</button>}
+        </div>
+        {step >= 0 && <aside className="sl-first-tip sl-guide">
+          <span aria-live="polite"><strong>{step + 1} / 3　{['选择或导入演唱角色', '按需调整音色与主唱分离', '关闭后到「学新歌」选择来源'][step]}</strong>
+          <small>{step === 0 ? (s?.voices.length ? '选一个默认角色，每首歌开学前还可以换。' : '点「导入角色」选择 .pth，配套的 .index 可以一起选。')
+            : step === 1 ? '设置会自动保存，只对新任务生效。已排队的歌不变。' : '选好来源后还可以改歌名和角色，确认后才开始学。'}</small></span>
+          {step < 2 ? <button onClick={() => setStep(step + 1)}>下一步</button> : <button onClick={finish}>完成</button>}
+          <button onClick={finish}>跳过</button>
+        </aside>}
         {error && <div role="alert" className="sl-save-error">{error}</div>}
 
         {s && s.mode === 'recipe' ? (

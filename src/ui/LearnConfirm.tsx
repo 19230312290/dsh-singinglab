@@ -53,7 +53,7 @@ export function LearnConfirm({ hit: initial, onClose }: { hit: Hit; onClose: () 
       setVoice((next ?? favorite ?? s.voices[0])?.id ?? '');
     }).catch(() => live && setError('读不到角色设置，请关闭后重试。'));
     return () => { live = false; };
-  }, [engine, hit, key]);
+  }, [engine, hit, key, state.studioRevision]);
 
   const changePart = (page: number) => {
     const part = hit.parts?.find(p => p.page === page);
@@ -123,7 +123,7 @@ export function LearnConfirm({ hit: initial, onClose }: { hit: Hit; onClose: () 
         {error && <div role="alert" className="sl-save-error">{error}</div>}
         <div className="sl-modal-actions">
           <button className="sl-btn" disabled={busy} onClick={onClose}>取消</button>
-          {managed && !voice ? <button className="sl-btn sl-btn-primary" onClick={() => { onClose(); engine.openStudio(); }}>添加角色</button> :
+          {managed && !voice ? <button className="sl-btn sl-btn-primary" onClick={() => engine.openStudio()}>添加角色</button> :
             <button className="sl-btn sl-btn-primary" disabled={!title.trim() || !ready || pending || busy} onClick={() => void start()}>
               {busy ? '正在提交…' : pending ? '正在学' : existing ? '重学此版本' : base ? '开始新学' : '开始学歌'}
             </button>}
