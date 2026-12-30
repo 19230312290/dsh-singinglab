@@ -7,6 +7,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readdir, readFile, lstat, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { parseVideoRef } from './bili';
+import { sourceKey } from './songGroups';
 
 export interface LyricLine {
   start: number;
@@ -31,6 +32,7 @@ export interface SongSummary {
   hasLyrics: boolean;
   keyShift: number;
   learnedAt: number;
+  audioReady?: boolean;
   alias?: string;
   sourceTitle?: string;
   voice?: string;
@@ -94,7 +96,7 @@ function summarize(id: string, d: any, learnedAt: number): SongDetail {
 const brief = (s: SongDetail): SongSummary => ({
   voice: s.voice, voiceId: s.voiceId, page: s.page, localOrigin: s.localOrigin, vocalRoute: s.vocalRoute, preciseSeparation: s.preciseSeparation,
   id: s.id, title: s.title, artist: s.artist, who: s.who, durationSec: s.durationSec,
-  alias: s.alias, sourceTitle: s.sourceTitle, bvid: s.bvid, hasLyrics: s.hasLyrics, keyShift: s.keyShift, learnedAt: s.learnedAt,
+  alias: s.alias, audioReady: s.audioReady, sourceTitle: s.sourceTitle, bvid: s.bvid, hasLyrics: s.hasLyrics, keyShift: s.keyShift, learnedAt: s.learnedAt,
 });
 
 const hash = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 20);
@@ -147,6 +149,7 @@ interface Entry {
   dir: string;
   audio: string;
   stamp: string;
+  record: string;
   song: SongDetail;
 }
 
@@ -209,7 +212,7 @@ export class Library {
       if (!audio) return null;
       const stamp = [st.ino, st.mtimeMs, st.size, audio].join(':');
       const cached = this.byDir.get(dir);
-      if (cached?.stamp === stamp) return cached;
+      if (cached?.stamp === stamp && cached.song.audioReady) return cached;
       const data = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
       const ref = parseVideoRef(String(data.source ?? ''));
       const name = basename(dir);
@@ -218,8 +221,11 @@ export class Library {
             data.versionId === localVersionId(data.localOrigin, data.voiceId) ? String(data.versionId)
         : (await this.pinnedId(dir).catch(() => undefined)) ?? (validId(name) ? name : 'local-' + hash(String(st.ino || dir)));
       const song = summarize(id, { ...data, ...await voiceInfo(dir, data) }, st.mtimeMs);
+      const fileInfo = await lstat(audio);
+      if (!fileInfo.isFile()) return null;
+      song.audioReady = fileInfo.size > 0;
       song.alias = [name, basename(audio).slice(0, -4)].filter((s) => s !== id && s.toLowerCase() !== 'mix').join(' ');
-      return { dir, audio, stamp, song };
+      return { dir, audio, stamp, record: st.ino ? st.dev + ':' + st.ino : '', song };
     } catch {
       return null;
     }
@@ -265,6 +271,31 @@ export class Library {
 
   async dirOf(id: string): Promise<string | null> {
     return (await this.locate(id))?.dir ?? null;
+  }
+
+  /** 通过版本行核对来源。文件丢失时保留已列出的目录，避免回退到另一个同源副本。 */
+  async versionFile(id: string, source: string) {
+    if (!validId(id)) return null;
+    if (!this.byId.has(id)) await this.list();
+    let entry = this.byId.get(id);
+    if (!entry || sourceKey({ ...entry.song, id }) !== source) return null;
+    const folder = await lstat(entry.dir).catch(() => null);
+    if (!folder) {
+      // 目录改名后只接受原来那份 song.json，不能把另一份同源副本当作它。
+      const record = entry.record;
+      await this.list();
+      entry = this.byId.get(id);
+      if (!entry || !record || entry.record !== record || sourceKey({ ...entry.song, id }) !== source) return null;
+    } else if (!folder.isDirectory()) return null;
+    const { dir } = entry;
+    const current = await this.read(dir);
+    if (!current) {
+      if (!(await lstat(join(dir, 'song.json')).catch(() => null))?.isFile()) return null;
+      return { dir, audio: null };
+    }
+    if (current.song.id !== entry.song.id || sourceKey({ ...current.song, id }) !== source) return null;
+    const audio = await lstat(current.audio).catch(() => null);
+    return { dir, audio: audio?.isFile() && audio.size > 0 ? current.audio : null };
   }
 
   async audioPath(id: string): Promise<string | null> {

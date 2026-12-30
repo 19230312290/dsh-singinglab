@@ -70,6 +70,8 @@ export const api = {
   library: () => get<{ songs: SongSummary[]; collections?: Collections; collectionWarning?: string; collectionLocked?: boolean }>('library'),
   saveCollections: (collections: Collections) => post<{ collections: Collections }>('collections', { collections }).then(r => r.collections),
   song: (id: string) => get<{ song: SongDetail }>(`song?id=${encodeURIComponent(id)}`).then((r) => r.song),
+  locate: (id: string, source: string, action: 'reveal' | 'folder' | 'copy') =>
+    post<import('../locateVersion').FileResult>('locate', { id, source, action }),
   audioUrl: (id: string) => `${BASE}/audio?id=${encodeURIComponent(id)}`,
   coverUrl: (id: string) => `${BASE}/cover?id=${encodeURIComponent(id)}`,
   search: (q: string, page = 1) => post<{ hits: Hit[]; hasMore?: boolean; received?: number }>('search', { q, page }),

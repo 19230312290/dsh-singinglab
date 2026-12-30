@@ -55,4 +55,24 @@ body:has(.sl-view-library .sl-versions) .sl-toast { top:auto; bottom:102px; }
   .sl-learn-confirm .sl-take-head img { width:56px; height:56px; }
   .sl-learn-confirm .sl-source-options button { padding-inline:4px; font-size:12px; }
 }
+.sl-root .sl-version-tools { flex-wrap: wrap; }
+.sl-root .sl-version-tools .sl-version-row { flex: 1 1 0%; width: auto; }
+.sl-root .sl-locate, .sl-root .sl-file-notice button {
+  display: inline-flex; flex: none; align-items: center; gap: 5px; padding: 7px 9px;
+  border-radius: 14px; font-size: 13px; color: var(--ink);
+}
+.sl-root :is(.sl-locate,.sl-file-notice button):hover:not(:disabled) { background: var(--glass); }
+.sl-root .sl-locate:disabled { opacity: .5; cursor: default; }
+.sl-file-notice { flex: 1 0 100%; display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
+  background: var(--glass); color: var(--ink-2); font-size: 13px; padding: 6px 10px; border-radius: 14px; }
+.sl-file-notice span { margin-right: auto; }
+.sl-file-notice input { flex: 1 0 100%; width: 100%; padding: 6px; color: var(--ink); background: transparent; }
+@container (max-width: 625px) {
+  .sl-root .sl-locate span { display: none; }
+  .sl-root .sl-version-tools { gap: 4px; }
+  .sl-root .sl-version-tools .sl-locate { min-height: 36px; }
+}
+@container (max-width: 410px) {
+  .sl-root .sl-version-tools .sl-version-count { display: none; }
+}
 `;
