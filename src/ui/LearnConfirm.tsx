@@ -4,7 +4,12 @@ import { sourceKey } from '../songGroups';
 import { api, type Hit } from './api';
 import { getEngine } from './engine';
 
-export function LearnConfirm({ hit, onClose }: { hit: Hit; onClose: () => void }) {
+function duration(sec: number) {
+  return Math.floor(sec / 60) + ':' + String(Math.floor(sec % 60)).padStart(2, '0');
+}
+
+export function LearnConfirm({ hit: initial, onClose }: { hit: Hit; onClose: () => void }) {
+  const [hit, setHit] = useState(initial);
   const engine = getEngine();
   const state = useSyncExternalStore(engine.subscribe, engine.getState);
   const key = hit.bvid + '-p' + hit.page;
@@ -50,6 +55,18 @@ export function LearnConfirm({ hit, onClose }: { hit: Hit; onClose: () => void }
     return () => { live = false; };
   }, [engine, hit, key]);
 
+  const changePart = (page: number) => {
+    const part = hit.parts?.find(p => p.page === page);
+    if (!part || busy) return;
+    const stored = state.songs.find(s => sourceKey(s) === hit.bvid + '-p' + page);
+    const guess = part.title || hit.title;
+    setHit({ ...hit, page, durationSec: part.durationSec, guess });
+    setTitle(stored?.title || guess);
+    setArtist(stored?.artist || '');
+    setConfirmed('');
+    setError('');
+    setStudio(undefined);
+  };
   const start = async () => {
     if (!ready || submitting.current || pending || !title.trim()) return;
     submitting.current = true;
@@ -72,8 +89,13 @@ export function LearnConfirm({ hit, onClose }: { hit: Hit; onClose: () => void }
         <div className="sl-take-head">
           <img src={base ? api.coverUrl(base.id) : api.imgUrl(hit.cover)} alt="" />
           <div><div className="sl-modal-title">{base ? '新学角色' : '谁来唱这首？'}</div>
-          <div className="sl-modal-sub" title={hit.title}>{hit.up} · P{hit.page} · {hit.title}</div></div>
+          <div className="sl-modal-sub" title={hit.title}>{hit.up} · P{hit.page} · {duration(hit.durationSec)} · {hit.title}</div></div>
         </div>
+        {hit.parts && hit.parts.length > 1 && <label className="sl-field"><span>分 P</span>
+          <select aria-label="选择分 P" value={hit.page} disabled={busy} onChange={e => changePart(Number(e.target.value))}>
+            {hit.parts.map(p => <option key={p.page} value={p.page}>P{p.page} · {p.title} · {duration(p.durationSec)}</option>)}
+          </select>
+        </label>}
         <label className="sl-field"><span>歌名</span><input ref={first} value={title} onChange={e => setTitle(e.target.value)} placeholder="对歌词要用，写准一点" /></label>
         <label className="sl-field"><span>歌手</span><input value={artist} onChange={e => setArtist(e.target.value)} placeholder="可以不填" /></label>
         {managed && <label className="sl-field"><span>角色</span>
@@ -103,7 +125,7 @@ export function LearnConfirm({ hit, onClose }: { hit: Hit; onClose: () => void }
           <button className="sl-btn" disabled={busy} onClick={onClose}>取消</button>
           {managed && !voice ? <button className="sl-btn sl-btn-primary" onClick={() => { onClose(); engine.openStudio(); }}>添加角色</button> :
             <button className="sl-btn sl-btn-primary" disabled={!title.trim() || !ready || pending || busy} onClick={() => void start()}>
-              {busy ? '正在提交…' : pending ? '正在学' : existing ? '重学此版本' : base ? '开始新学' : '开始翻唱'}
+              {busy ? '正在提交…' : pending ? '正在学' : existing ? '重学此版本' : base ? '开始新学' : '开始学歌'}
             </button>}
         </div>
       </div>

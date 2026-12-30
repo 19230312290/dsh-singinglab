@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { desktopBrowser, openBiliGuest, openMVGuest } from '../src/ui/biliGuest';
+import { desktopBrowser, openBiliGuest, openMVGuest, openSearchGuest } from '../src/ui/biliGuest';
 import { interactionUrl } from '../src/ui/media';
 
 const url = interactionUrl('BV1sK411o7CF?p=2', 13.8);
@@ -93,4 +93,31 @@ it('ignores subframe errors and cancelled requests but cleans up a failed main p
   expect(status).toHaveBeenCalledWith('failed');
   close();
   expect(bridge.release.mock.calls).toEqual([['one']]);
+});
+
+it('selects only a currently open detail page, rechecks the URL at click time and releases the isolated search view', async () => {
+  const { host, guest, bridge, status } = setup();
+  const url = 'https://search.bilibili.com/video?keyword=example';
+  let current = url;
+  Object.assign(guest, { getURL: () => current });
+  const update = vi.fn();
+  const search = openSearchGuest(bridge, host, url, status, update);
+  await Promise.resolve();
+  guest.dispatchEvent(new Event('dom-ready'));
+  await Promise.resolve();
+  guest.dispatchEvent(new Event('dom-ready'));
+  expect(bridge.acquire.mock.calls).toEqual([['dsh-singinglab:search']]);
+  expect(search.selected()).toBeNull();
+  expect(update).toHaveBeenLastCalledWith(null);
+  current = 'https://www.bilibili.com/video/BV1sK411o7CF/?p=2&from=tracking';
+  guest.dispatchEvent(new Event('did-navigate'));
+  expect(update).toHaveBeenLastCalledWith({ bvid: 'BV1sK411o7CF', page: 2 });
+  current = current.replace('p=2', 'p=3');
+  guest.dispatchEvent(new Event('did-navigate-in-page'));
+  expect(search.selected()).toEqual({ bvid: 'BV1sK411o7CF', page: 3 });
+  current = url;
+  expect(search.selected()).toBeNull();
+  search.close();
+  expect(bridge.release).toHaveBeenCalledTimes(1);
+  expect(search.selected()).toBeNull();
 });

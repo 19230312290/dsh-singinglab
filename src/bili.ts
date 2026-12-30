@@ -8,6 +8,7 @@
 
 import crypto from 'node:crypto';
 import { coverQuery, fold } from './search';
+import { invalidSource, looksLikeSource, videoSource } from './videoSource';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const TIMEOUT_MS = 10_000;
@@ -35,6 +36,20 @@ export interface VideoInfo {
   durationSec: number;
   cover: string;
   parts: VideoPart[];
+}
+
+export class BiliError extends Error {}
+
+function providerError(code: number): BiliError {
+  if (code === -101 || code === 401) return new BiliError('B 站要求登录。请去 B 站网页查看，或导入本地文件。');
+  if ([-352, -412, -403, -509, 403, 412, 429].includes(code)) return new BiliError('B 站暂时限制访问。请稍后重试，或去 B 站网页找。');
+  if ([-404, 404, 62002].includes(code)) return new BiliError('找不到这个视频，请检查链接和视频是否公开。');
+  return new BiliError('B 站暂时无法提供结果（' + code + '），请稍后重试。');
+}
+
+async function readJson(response: Response) {
+  if (!response.ok) throw providerError(response.status);
+  return response.json().catch(() => { throw new BiliError('B 站返回了无法识别的内容，请去网页查看。'); });
 }
 
 interface Session { cookie: string; mixinKey: string }
@@ -78,12 +93,12 @@ export class Bili {
       this.sessionAt = Date.now();
       this.session = (async () => {
         const spi = await fetch('https://api.bilibili.com/x/frontend/finger/spi', { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(TIMEOUT_MS) })
-          .then((r) => r.json()) as { data?: { b_3?: string; b_4?: string } };
+          .then(readJson) as { data?: { b_3?: string; b_4?: string } };
         const cookie = `buvid3=${spi.data?.b_3 ?? ''}; buvid4=${encodeURIComponent(spi.data?.b_4 ?? '')}`;
         const nav = await fetch('https://api.bilibili.com/x/web-interface/nav', { headers: { 'User-Agent': UA, Cookie: cookie, Referer: 'https://www.bilibili.com/' }, signal: AbortSignal.timeout(TIMEOUT_MS) })
-          .then((r) => r.json()) as { data?: { wbi_img?: { img_url: string; sub_url: string } } };
+          .then(readJson) as { code?: number; data?: { wbi_img?: { img_url: string; sub_url: string } } };
         const img = nav.data?.wbi_img;
-        if (!img) throw new Error('B 站签名密钥拿不到');
+        if (!img) throw providerError(nav.code ?? -1);
         const key = (url: string) => url.slice(url.lastIndexOf('/') + 1).split('.')[0];
         const raw = key(img.img_url) + key(img.sub_url);
         return { cookie, mixinKey: MIXIN_TABLE.map((i) => raw[i]).join('').slice(0, 32) };
@@ -94,16 +109,19 @@ export class Bili {
   }
 
   /** 一个接一个发 */
-  private get<T>(url: string | (() => Promise<string>)): Promise<{ code: number; message?: string; data?: T } | null> {
+  private get<T>(url: string | (() => Promise<string>), report = false): Promise<{ code: number; message?: string; data?: T } | null> {
     const run = async () => {
       try {
         const s = await this.auth();
         const target = typeof url === 'string' ? url : await url();
         const res = await fetch(target, { headers: { 'User-Agent': UA, Referer: 'https://www.bilibili.com/', Cookie: s.cookie }, signal: AbortSignal.timeout(TIMEOUT_MS) });
-        if (!res.ok) return null;
-        return (await res.json()) as { code: number; message?: string; data?: T };
-      } catch {
-        return null;
+        const body = (await readJson(res)) as { code: number; message?: string; data?: T };
+        if (report && body?.code !== 0) throw providerError(body?.code ?? -1);
+        return body;
+      } catch (err) {
+        if (!report) return null;
+        if (err instanceof BiliError) throw err;
+        throw new BiliError('连不上 B 站，请检查网络后重试。');
       }
     };
     const turn = this.tail.then(run, run);
@@ -142,38 +160,50 @@ export class Bili {
     return [...hits.values()].sort((a, b) => score(b) - score(a)).slice(0, 20);
   }
 
-  private async searchPage(query: string, page: number, retry = true): Promise<VideoHit[] | null> {
-    const body = await this.get<{ result?: any[] }>(this.signed('https://api.bilibili.com/x/web-interface/wbi/search/type', {
-      search_type: 'video', keyword: query, page,
-    }));
-    // 不登录时连着搜，B 站会风控：返回空结果或报错。换个游客身份、隔一秒再搜一次
-    if (retry && (body?.code !== 0 || !body.data?.result?.length)) {
-      this.session = null;
-      await new Promise((r) => setTimeout(r, 1200));
-      return this.searchPage(query, page, false);
-    }
-    if (body?.code !== 0) return null;
-    return (body.data?.result ?? []).filter((v) => v?.bvid).map((v): VideoHit => ({
-      bvid: v.bvid,
-      title: clean(v.title, 90),
-      up: clean(v.author, 30),
-      durationSec: clockSec(v.duration),
-      views: Number(v.play) || 0,
-      cover: https(v.pic),
-    }));
+  private async searchPage(query: string, page: number): Promise<VideoHit[] | null> {
+    return this.searchResults(query, page).then(r => r.hits, () => null);
   }
 
-  async info(bvid: string): Promise<VideoInfo | null> {
-    const body = await this.get<any>(`https://api.bilibili.com/x/web-interface/view?bvid=${bvid}`);
+  /** 歌库每次只请求用户指定的一页，原样传入关键词，不按标题二次过滤。 */
+  async searchResults(query: string, page: number) {
+    const body = await this.get<{ result?: any[] | null; numPages?: number; numResults?: number; pagesize?: number; v_voucher?: string }>(
+      this.signed('https://api.bilibili.com/x/web-interface/wbi/search/type', {
+        search_type: 'video', keyword: query, page,
+      }), true);
+    const data = body?.data;
+    if (data?.v_voucher) throw providerError(-352);
+    const rows = data?.result ?? (data?.numResults === 0 ? [] : null);
+    if (!Array.isArray(rows)) throw new BiliError('B 站没有返回可用的列表，请去网页确认。');
+    const hits: VideoHit[] = [];
+    const seen = new Set<string>();
+    for (const v of rows) {
+      if (!/^BV[0-9a-zA-Z]{10}$/.test(v?.bvid) || seen.has(v.bvid)) continue;
+      seen.add(v.bvid);
+      hits.push({
+        bvid: v.bvid, title: clean(v.title, 90), up: clean(v.author, 30),
+        durationSec: clockSec(v.duration), views: Number(v.play) || 0, cover: https(v.pic),
+      });
+    }
+    if (!hits.length && (rows.length || (page === 1 && Number(data?.numResults) > 0))) {
+      throw new BiliError('B 站没有返回可用的视频，请去网页确认。');
+    }
+    const hasMore = rows.length > 0 && (data?.numPages != null ? page < data.numPages : rows.length >= (data?.pagesize || 20));
+    return { hits, hasMore, received: rows.length };
+  }
+
+  async info(bvid: string, report = false): Promise<VideoInfo | null> {
+    const body = await this.get<any>(`https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(bvid)}`, report);
     const d = body?.code === 0 ? body.data : null;
-    if (!d?.bvid) return null;
+    if (report && d?.v_voucher) throw providerError(-352);
+    if (d?.bvid !== bvid || !Array.isArray(d?.pages)) return null;
     return {
       bvid: d.bvid,
       title: clean(d.title, 100),
       up: clean(d.owner?.name, 30),
       durationSec: Number(d.duration) || 0,
       cover: https(d.pic),
-      parts: (d.pages ?? []).map((p: any) => ({ cid: Number(p.cid), page: Number(p.page), title: clean(p.part, 60), durationSec: Number(p.duration) || 0 })),
+      parts: d.pages.filter((p: any) => Number.isSafeInteger(p?.page) && p.page > 0 && Number.isSafeInteger(p.cid) && p.cid > 0)
+        .map((p: any) => ({ cid: Number(p.cid), page: Number(p.page), title: clean(p.part, 60), durationSec: Number(p.duration) || 0 })),
     };
   }
 
@@ -202,4 +232,28 @@ export function guessTitle(videoTitle: string, query = ''): string {
     .trim();
   const quoted = /《([^》]{1,40})》/.exec(videoTitle)?.[1] ?? /「([^」]{1,40})」/.exec(videoTitle)?.[1];
   return (quoted ?? t ?? videoTitle).slice(0, 40) || videoTitle.slice(0, 40);
+}
+
+/** 搜索与预览都只读取元数据。只有用户在确认页提交时才使用学歌接口。 */
+export async function lookupBili(bili: Bili, input: string, page = 1) {
+  const query = input.trim();
+  if (!query || query.length > 8192) throw new BiliError('请输入关键词或完整视频链接。');
+  const ref = videoSource(query);
+  if (!ref) {
+    if (looksLikeSource(query)) throw new BiliError(invalidSource);
+    if (query.length > 160) throw new BiliError('关键词太长，请缩短后再试。');
+    if (!Number.isSafeInteger(page) || page < 1) throw new BiliError('页码无效，请重新搜索。');
+    const result = await bili.searchResults(query, page);
+    return { ...result, hits: result.hits.map(h => ({ ...h, page: 1, guess: guessTitle(h.title, query) })) };
+  }
+  const info = await bili.info(ref.bvid, true);
+  if (!info) throw new BiliError('读不到视频详情，请检查链接和视频是否公开。');
+  const parts = info.parts.map(({ page, title, durationSec }) => ({ page, title, durationSec }));
+  const part = parts.find(p => p.page === (ref.page ?? 1));
+  if (!part) throw new BiliError('这个视频没有指定的分 P，请检查链接里的 p 参数。');
+  return { received: 1, hasMore: false, hits: [{
+    bvid: info.bvid, title: info.title, up: info.up, cover: info.cover, views: 0,
+    page: part.page, durationSec: part.durationSec, parts,
+    guess: guessTitle(parts.length > 1 && part.title || info.title),
+  }] };
 }

@@ -1,6 +1,9 @@
 /** 歌库：搜索、排序、封面网格；底下一条迷你播放条，点它回到正在播放。 */
 
 import React, { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { looksLikeSource } from '../videoSource';
+import { alternateSpelling } from '../search';
+import { SourceDialog, WebSearch, useSearchKeys, type SourceChoice } from './SourcePicker';
 import { sourceKey } from '../songGroups';
 import { catalog, matchesVersion, namedSong, visibleAlbums } from '../collections';
 import { AlbumGrid, ArrangeBar, FolderPicker, SortPicker, useOrganizer } from './Collections';
@@ -11,7 +14,9 @@ import { getEngine } from './engine';
 import { WallSurface, useWallBackground } from './Wallpapers';
 import { Icon } from './icons';
 
-export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroImage: string | null }) {
+interface Result { q: string; page: number; hits: Hit[]; loading: boolean; more?: boolean; error?: string }
+
+export function Library({ onOpenNow, heroImage, onLocal }: { onOpenNow: () => void; heroImage: string | null; onLocal?: () => void }) {
   const customHero = useWallBackground('hero');
   const engine = getEngine();
   const s = useSyncExternalStore(engine.subscribe, engine.getState);
@@ -41,7 +46,8 @@ export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroI
   };
 
   const currentId = s.current?.id ?? s.queue[s.index];
-  const [bili, setBili] = useState<{ q: string; hits: Hit[] | null; error?: string } | null>(null);
+  const [bili, setBili] = useState<Result | null>(null);
+  const [choice, setChoice] = useState<SourceChoice>();
   const [tab, setTab] = useState<'mine' | 'bili'>('mine');
   const [picking, setPicking] = useState<Hit | null>(null);
   const back = () => navigate(source ? group?.key : undefined);
@@ -59,24 +65,40 @@ export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroI
   });
   const request = useRef(0);
   const header = useRef<HTMLElement>(null);
-  const searchBili = async (text = query) => {
+  const reset = (value: string) => {
+    request.current++;
+    setQuery(value);
+    setTab('mine');
+    setBili(null);
+    tools.select(null);
+  };
+  const paste = (text = '') => setChoice({ kind: 'link', text, preview: !!text });
+  const searchBili = async (text = query, page = 1) => {
     const t = text.trim();
     if (!t) return;
+    if (looksLikeSource(t)) return paste(t);
+    setChoice(undefined);
+    setQuery(t);
     setTab('bili');
-    requestAnimationFrame(() => {
+    tools.select(null);
+    if (page === 1) requestAnimationFrame(() => {
       const head = header.current;
       if (head?.parentElement) head.parentElement.scrollTop = head.offsetTop;
     });
-    if (bili?.q === t && (bili.hits === null || bili.hits.length)) return;
     const seq = ++request.current;
-    setBili({ q: t, hits: null });
+    const previous = page > 1 && bili?.q === t ? bili.hits : [];
+    setBili({ q: t, page, hits: previous, loading: true });
     try {
-      const hits = await api.search(t);
-      if (request.current === seq) setBili({ q: t, hits });
+      const { hits, hasMore } = await api.search(t, page);
+      if (request.current !== seq) return;
+      const unique = new Map([...previous, ...hits].map(h => [h.bvid, h]));
+      setBili({ q: t, page, hits: [...unique.values()], loading: false, more: hasMore });
     } catch (err) {
-      if (request.current === seq) setBili({ q: t, hits: [], error: (err as Error).message });
+      if (request.current === seq) setBili({ q: t, page, hits: previous, loading: false, error: (err as Error).message });
     }
   };
+  const keys = useSearchKeys(() => void searchBili());
+  const local = onLocal && (() => { setChoice(undefined); onLocal(); });
   const play = (song: SongSummary, shuffle = s.shuffle) => {
     const order = source?.versions ?? playlist;
     engine.playCollection(song.id, order.map(x => x.id), shuffle, !!source || folder.id !== 'all' || !!q);
@@ -117,14 +139,23 @@ export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroI
         versions={data.versions} collectionName={folder.name}
         renameDisabled={tools.disabled} onRename={song => tools.show({ kind: 'version', id: 'v:' + song.id, original: song.voice || song.voiceId || '未标注角色' })} /> : <>
       <header className="sl-lib-head" ref={header}>
-        <FolderPicker tools={tools} reset={() => { setQuery(''); setTab('mine'); }} />
+        <FolderPicker tools={tools} reset={() => reset('')} />
         <div className="sl-lib-tools">
           <button className="sl-btn sl-studio-btn" onClick={() => engine.openStudio()} title="学歌设置：环境、她的声音、配方">
             <Icon name="gear" size={16} /> 学歌设置{s.learnMissing ? <span className="sl-badge" /> : null}
           </button>
+          <button className="sl-btn sl-btn-primary sl-new-song" onClick={() => setChoice({
+            kind: looksLikeSource(query) ? 'link' : 'keyword', text: query,
+          })}>学新歌</button>
           <label className="sl-search">
             <Icon name="search" size={18} />
-            <input value={query} onChange={(e) => { setQuery(e.target.value); setTab('mine'); tools.select(null); }} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) void searchBili(); }} placeholder="找歌，回车去 B 站找" />
+            <input value={query} onChange={e => reset(e.target.value)} {...keys}
+              onPaste={e => {
+                const text = e.clipboardData.getData('text/plain').trim();
+                if (!looksLikeSource(text)) return;
+                e.preventDefault();
+                paste(text);
+              }} placeholder="找歌，回车去 B 站找" />
           </label>
           <SortPicker tools={tools} />
         </div>
@@ -133,15 +164,16 @@ export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroI
       {(tools.error || s.collectionWarning) && <div className="sl-version-note" role="alert">{tools.error || s.collectionWarning}
         <button className="sl-folder-retry" onClick={() => void engine.refresh()}>刷新</button></div>}
       {s.error && !s.songs.length ? <div className="sl-empty">{s.error}</div> : null}
-      {!s.error && !s.songs.length ? <div className="sl-empty">歌库还是空的</div> : null}
-      {q ? (
+      {!s.error && !s.songs.length && tab === 'mine' ? <div className="sl-empty">歌库还是空的</div> : null}
+      {q && !looksLikeSource(query) ? (
         <div className="sl-tabs">
           <button className={tab === 'mine' ? 'is-on' : ''} onClick={() => setTab('mine')}>她会唱的 <em>{shown.length}</em></button>
-          <button className={tab === 'bili' ? 'is-on' : ''} onClick={() => void searchBili()}>B 站上的「{query.trim()}」{bili?.q === query.trim() && bili.hits ? <em>{bili.hits.length}</em> : null}</button>
+          <button className={tab === 'bili' ? 'is-on' : ''} onClick={() => void searchBili()}>B 站上的「{query.trim()}」{bili?.q === query.trim() && !bili.loading ? <em>{bili.hits.length}</em> : null}</button>
         </div>
       ) : null}
 
-      {q && tab === 'bili' && bili ? <BiliResults result={bili} onClose={() => setTab('mine')} onPick={setPicking} onOpen={src => {
+      {tab === 'bili' && bili ? <BiliResults result={bili} onClose={() => setTab('mine')} onLocal={local}
+        search={searchBili} paste={paste} onOpen={src => {
         const target = groups.find(g => g.sources.some(x => x.key === src));
         if (target) navigate(target.key, src);
       }} /> : (
@@ -163,12 +195,18 @@ export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroI
       </div>
       <MiniBar onOpen={onOpenNow} />
       {tools.overlay}
+      {choice && <SourceDialog choice={choice} close={() => setChoice(undefined)} search={searchBili} onLocal={local}
+        select={hit => { setChoice(undefined); setPicking(hit); }} />}
       {picking ? <LearnConfirm hit={picking} onClose={() => setPicking(null)} /> : null}
     </div>
   );
 }
 
-function BiliResults({ result, onClose, onPick, onOpen }: { onOpen: (key: string) => void; result: { q: string; hits: Hit[] | null; error?: string }; onClose: () => void; onPick: (h: Hit) => void }) {
+function BiliResults({ result, onClose, paste, onOpen, search, onLocal }: {
+  onOpen: (key: string) => void; result: Result; onClose: () => void; paste: (text?: string) => void;
+  search: (query: string, page?: number) => void; onLocal?: () => void;
+}) {
+  const alternate = alternateSpelling(result.q);
   const engine = getEngine();
   const s = useSyncExternalStore(engine.subscribe, engine.getState);
   const learned = new Set(s.songs.map(sourceKey));
@@ -182,9 +220,14 @@ function BiliResults({ result, onClose, onPick, onOpen }: { onOpen: (key: string
         <button className="sl-ctl sl-small" onClick={onClose} title="收起"><Icon name="close" size={18} /></button>
       </div>
       {s.learnMissing ? <div className="sl-bili-warn">学歌还没设置好：{s.learnMissing}</div> : null}
-      {result.hits === null ? <div className="sl-empty">在 B 站找……</div> : null}
-      {result.error ? <div className="sl-empty">{result.error}</div> : null}
-      {result.hits && !result.hits.length && !result.error ? <div className="sl-empty">B 站上也没搜到</div> : null}
+      <div className="sl-source-actions">
+        <WebSearch key={result.q} query={result.q} paste={paste} />
+        <button className="sl-btn" onClick={() => paste()}>粘贴链接</button>
+        {onLocal && <button className="sl-btn" onClick={onLocal}>导入 MP4</button>}
+        {alternate !== result.q && <button className="sl-btn" onClick={() => search(alternate)}>改搜「{alternate}」</button>}
+      </div>
+      {!result.loading && !result.error && !result.hits.length &&
+        <div className="sl-empty">换个关键词，或去 B 站网页找，再把视频链接粘贴回来。</div>}
       <div className="sl-grid">
         {(result.hits ?? []).map((h) => {
           const id = `${h.bvid}-p${h.page}`;
@@ -199,13 +242,18 @@ function BiliResults({ result, onClose, onPick, onOpen }: { onOpen: (key: string
               <div className="sl-card-sub">{h.up}</div>
               <div className="sl-hit-again">
                 {state === 'learned' && <button className="sl-btn sl-hit-btn" onClick={() => onOpen(id)}>查看版本</button>}
-                <button className="sl-btn sl-btn-primary sl-hit-btn" onClick={() => onPick(h)}>
+                <button className="sl-btn sl-btn-primary sl-hit-btn" onClick={() => paste(h.bvid)}>
                   {state ? '新学角色' : '学这首'}
                 </button>
               </div>
             </div>
           );
         })}
+      </div>
+      <div className="sl-source-actions" role="status">
+        {result.loading ? '正在搜索…' : result.error ? <>
+          <span>{result.error}</span><button className="sl-btn" onClick={() => search(result.q, result.page)}>重试</button>
+        </> : result.more && <button className="sl-btn" onClick={() => search(result.q, result.page + 1)}>加载更多</button>}
       </div>
     </section>
   );
