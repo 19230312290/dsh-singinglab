@@ -1,4 +1,5 @@
-import React, { useEffect, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { maskClick } from './maskClick';
 import { sourceKey } from '../songGroups';
 import { api, type Hit } from './api';
 import { getEngine } from './engine';
@@ -14,6 +15,14 @@ export function LearnConfirm({ hit, onClose }: { hit: Hit; onClose: () => void }
   const [studio, setStudio] = useState<Awaited<ReturnType<typeof api.setup>>>();
   const [voice, setVoice] = useState('');
   const [sourceMode, setSource] = useState<'auto' | 'mix' | 'acapella'>('auto');
+  const [{ clicked, ...pointer }] = useState(maskClick);
+  const submitting = useRef(false);
+  const first = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const previous = document.activeElement;
+    first.current?.focus({ preventScroll: true });
+    return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true }); };
+  }, []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [confirmed, setConfirmed] = useState('');
@@ -42,25 +51,30 @@ export function LearnConfirm({ hit, onClose }: { hit: Hit; onClose: () => void }
   }, [engine, hit, key]);
 
   const start = async () => {
-    if (!ready || busy || pending || !title.trim()) return;
+    if (!ready || submitting.current || pending || !title.trim()) return;
+    submitting.current = true;
     setBusy(true);
-    const ok = await engine.learn({
-      bvid: hit.bvid, page: hit.page, title: title.trim(), artist: artist.trim(), voiceId: voice || undefined, sourceMode,
-      ...(existing ? { relearn: true, targetId: existing.id } : {}),
-    });
-    setBusy(false);
-    if (ok) onClose();
-    else setError(engine.state.toast?.text ?? '暂时无法开始学歌');
+    try {
+      const ok = await engine.learn({
+        bvid: hit.bvid, page: hit.page, title: title.trim(), artist: artist.trim(), voiceId: voice || undefined, sourceMode,
+        ...(existing ? { relearn: true, targetId: existing.id } : {}),
+      });
+      if (ok) onClose();
+      else setError(engine.state.toast?.text ?? '暂时无法开始学歌');
+    } finally {
+      submitting.current = false;
+      setBusy(false);
+    }
   };
   return (
-    <div className="sl-modal" onClick={busy ? undefined : onClose}>
-      <div className="sl-modal-card sl-learn-confirm" role="dialog" aria-label="翻唱设置" onClick={e => e.stopPropagation()}>
+    <div className="sl-modal" {...pointer} onClick={e => { if (clicked(e) && !submitting.current) onClose(); }}>
+      <div className="sl-modal-card sl-learn-confirm" role="dialog" aria-label="翻唱设置" aria-busy={busy}>
         <div className="sl-take-head">
           <img src={base ? api.coverUrl(base.id) : api.imgUrl(hit.cover)} alt="" />
           <div><div className="sl-modal-title">{base ? '新学角色' : '谁来唱这首？'}</div>
           <div className="sl-modal-sub" title={hit.title}>{hit.up} · P{hit.page} · {hit.title}</div></div>
         </div>
-        <label className="sl-field"><span>歌名</span><input value={title} onChange={e => setTitle(e.target.value)} placeholder="对歌词要用，写准一点" /></label>
+        <label className="sl-field"><span>歌名</span><input ref={first} value={title} onChange={e => setTitle(e.target.value)} placeholder="对歌词要用，写准一点" /></label>
         <label className="sl-field"><span>歌手</span><input value={artist} onChange={e => setArtist(e.target.value)} placeholder="可以不填" /></label>
         {managed && <label className="sl-field"><span>角色</span>
           <select aria-label="演唱角色" value={voice} onChange={e => { setVoice(e.target.value); setConfirmed(''); setError(''); }}>
