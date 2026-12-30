@@ -51,6 +51,7 @@ export function dockSong(s: Pick<PlayerState, 'current' | 'panelOpen' | 'loading
 type Listener = () => void;
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+const bookmarkKey = 'dsh-singinglab.lastSong';
 
 function readVolume(): number {
   try {
@@ -75,6 +76,9 @@ class Engine {
   private librarySeq = 0;
   private originalQueue: string[] = [];
   private scopedQueue = false;
+  private checkedBookmark = false;
+  private restoring = false;
+  private savedSecond = -1;
   state: PlayerState = {
     collections: emptyCollections(),
     songs: [], queue: [], index: -1, current: null, loading: false, playing: false,
@@ -91,16 +95,23 @@ class Engine {
     this.audio.preload = 'auto';
     this.audio.volume = this.state.volume;
     this.audio.addEventListener('play', () => this.set({ playing: true }));
-    this.audio.addEventListener('pause', () => this.set({ playing: false }));
+    this.audio.addEventListener('pause', () => { this.set({ playing: false }); this.bookmark(); });
+    this.audio.addEventListener('timeupdate', () => {
+      if (Math.floor(this.time) !== this.savedSecond) this.bookmark();
+    });
+    window.addEventListener?.('pagehide', () => this.bookmark());
     this.audio.addEventListener('durationchange', () => {
       if (Number.isFinite(this.audio.duration)) this.set({ duration: this.audio.duration });
     });
     this.audio.addEventListener('loadedmetadata', () => {
+      if (this.audio.readyState >= 1) this.restoring = false;
       if (this.pendingTime !== null && this.audio.readyState >= 1) this.seek(this.pendingTime);
+      else this.bookmark();
     });
     this.audio.addEventListener('ended', () => { if (this.audio.ended) this.onEnded(); });
     this.audio.addEventListener('error', () => {
-      if (this.state.current) this.set({ error: '这首放不出来（音频读不到）', playing: false });
+      if (this.restoring && this.state.current) this.failedRestore();
+      else if (this.state.current) this.set({ error: '这首放不出来（音频读不到）', playing: false });
     });
   }
 
@@ -232,6 +243,38 @@ class Engine {
     return this.pendingTime ?? this.audio.currentTime;
   }
 
+  private bookmark() {
+    const id = this.state.current?.id;
+    const time = this.time;
+    if (!id || this.state.loading || !this.audio.readyState || !Number.isFinite(time)) return;
+    this.savedSecond = Math.floor(time);
+    try { localStorage.setItem(bookmarkKey, JSON.stringify({ id, time })); } catch { /* 存储不可用时只记本次会话 */ }
+  }
+
+  // 只在首次打开面板并拿到有效歌库后恢复。切换页面和刷新都不碰已有的播放队列。
+  private restoreBookmark() {
+    if (this.checkedBookmark || !this.state.panelOpen || this.loadSeq || this.state.queue.length) return;
+    this.checkedBookmark = true;
+    try {
+      const last = JSON.parse(localStorage.getItem(bookmarkKey) || 'null');
+      if (typeof last?.id !== 'string' || !Number.isFinite(last.time) || last.time < 0) return;
+      if (!this.state.songs.some(s => s.id === last.id)) return;
+      this.startQueue(last.id);
+      void this.load(last.id, false, last.time, true);
+    } catch { /* 忽略已损坏或不可读的记录 */ }
+  }
+
+  private failedRestore() {
+    this.restoring = false;
+    this.pendingTime = null;
+    this.originalQueue = [];
+    this.audio.removeAttribute('src');
+    if (this.audioUrl) URL.revokeObjectURL(this.audioUrl);
+    this.audioUrl = undefined;
+    this.set({ queue: [], index: -1, current: null, playing: false, loading: false, duration: 0,
+      error: '上次播放的歌曲暂时打不开' });
+  }
+
   async refresh(): Promise<void> {
     const seq = ++this.librarySeq;
     const before = this.state.collections;
@@ -242,6 +285,7 @@ class Engine {
       const latest = this.state.collections;
       const saved = latest !== before && latest.revision > (collections?.revision ?? 0) ? latest : collections ?? emptyCollections();
       this.set({ songs, collections: catalog(songs, saved).data, collectionWarning, collectionLocked, error: null });
+      this.restoreBookmark();
     } catch (err) {
       if (seq !== this.librarySeq) return;
       this.set({ error: `歌库读不出来：${(err as Error).message}` });
@@ -342,12 +386,13 @@ class Engine {
     this.set({ shuffle, queue: q, index: q.indexOf(id) });
   }
 
-  private async load(id: string, autoplay: boolean, resumeAt?: number): Promise<void> {
+  private async load(id: string, autoplay: boolean, resumeAt?: number, restoring = false): Promise<void> {
     const seq = ++this.loadSeq;
+    this.restoring = restoring;
     this.request?.abort();
     const { signal } = this.request = new AbortController();
-    this.wire();
-    this.audio.pause();
+    if (autoplay) this.wire();
+    if (!this.audio.paused) this.audio.pause();
     this.audio.removeAttribute('src');
     this.audio.load();
     if (this.audioUrl) URL.revokeObjectURL(this.audioUrl);
@@ -372,11 +417,15 @@ class Engine {
       this.audioUrl = URL.createObjectURL(audio);
       this.audio.src = this.audioUrl;
       this.set({ current: song, loading: false, duration: song.durationSec });
-      if (this.playOnLoad && !this.state.editing) void this.audio.play().catch(() => {});
+      if (this.playOnLoad && !this.state.editing) {
+        if (!autoplay) this.wire();
+        void this.audio.play().catch(() => {});
+      }
     } catch (err) {
       if (seq !== this.loadSeq) return;
       this.pendingTime = null;
       this.request.abort();
+      if (this.restoring) { this.failedRestore(); return; }
       this.set({ loading: false, error: `这首读不出来：${(err as Error).message}` });
     }
   }
@@ -420,6 +469,7 @@ class Engine {
     this.pendingTime = null;
     const d = Number.isFinite(this.audio.duration) ? this.audio.duration : this.state.duration;
     this.audio.currentTime = clamp(sec, 0, Math.max(0, d - 0.05));
+    this.bookmark();
   }
 
   step(delta: 1 | -1): void {

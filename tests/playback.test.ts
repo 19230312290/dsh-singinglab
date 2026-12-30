@@ -36,6 +36,9 @@ async function setup() {
   vi.stubGlobal('window', {});
   vi.stubGlobal('Audio', AudioStub);
   vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/library')) return Response.json({
+      ok: true, songs: ['A', 'B', 'C'].map(id => ({ id, title: id, durationSec: 292 })),
+    });
     if (url.includes('/audio?')) return new Response(new Blob(['audio']), { status: 200 });
     const id = new URL(url, 'http://localhost').searchParams.get('id');
     return Response.json({ ok: true, song: { id, durationSec: 292 } });
@@ -43,6 +46,81 @@ async function setup() {
   const e = (await import('../src/ui/engine')).getEngine();
   return { e, audio: e.audio as unknown as AudioStub };
 }
+
+const bookmark = 'dsh-singinglab.lastSong';
+function memory(initial: string | null) {
+  const data = new Map([[bookmark, initial]]);
+  vi.stubGlobal('localStorage', { getItem: (key: string) => data.get(key), setItem: (k: string, v: string) => data.set(k, v) });
+  return data;
+}
+
+it('restores the saved version and position silently only once, after opening the panel', async () => {
+  const data = memory(JSON.stringify({ id: 'B', time: 45 }));
+  const { e, audio } = await setup();
+  const play = vi.spyOn(audio, 'play');
+  const pause = vi.spyOn(audio, 'pause');
+  await e.refresh();
+  expect(e.state.current).toBeNull();
+  e.setPanelOpen(true);
+  await e.refresh();
+  await vi.waitFor(() => expect(e.state.current?.id).toBe('B'));
+  audio.ready();
+  expect([audio.currentTime, e.state.playing, audio.paused]).toEqual([45, false, true]);
+  e.seek(73.5);
+  expect(JSON.parse(data.get(bookmark)!)).toEqual({ id: 'B', time: 73.5 });
+  const { queue } = e.state;
+  const src = audio.src;
+  e.setPanelOpen(false);
+  e.setPanelOpen(true);
+  await e.refresh();
+  expect(e.state.queue).toBe(queue);
+  expect([audio.src, audio.currentTime]).toEqual([src, 73.5]);
+  expect(play).not.toHaveBeenCalled();
+  expect(pause).not.toHaveBeenCalled();
+  e.toggle();
+  expect(play).toHaveBeenCalledTimes(1);
+  URL.revokeObjectURL(src);
+});
+
+it.each([null, 'corrupt', '{"id":"removed","time":45}', '{"id":"B","time":-1}', '{"id":"B","time":"bad"}'])(
+  'keeps an empty player for invalid or missing history %s', async entry => {
+    memory(entry);
+    const { e, audio } = await setup();
+    e.setPanelOpen(true);
+    await e.refresh();
+    expect(e.state.songs).toHaveLength(3);
+    expect(e.state.queue).toEqual([]);
+    expect(e.state.current).toBeNull();
+    expect(audio.src).toBe('');
+    expect(audio.paused).toBe(true);
+  },
+);
+
+it('clears an undecodable saved song without trying the next one', async () => {
+  memory('{"id":"B","time":45}');
+  const { e, audio } = await setup();
+  e.setPanelOpen(true);
+  await e.refresh();
+  await vi.waitFor(() => expect(e.state.current?.id).toBe('B'));
+  audio.dispatchEvent(new Event('error'));
+  expect(e.state.queue).toEqual([]);
+  expect(e.state.current).toBeNull();
+  expect([audio.src, audio.paused]).toEqual(['', true]);
+});
+
+it('allows an explicit selection to supersede a pending bookmark without losing its queue', async () => {
+  memory('{"id":"B","time":45}');
+  const { e, audio } = await setup();
+  e.setPanelOpen(true);
+  const refresh = e.refresh();
+  await e.playSong('C', ['C', 'A']);
+  await refresh;
+  audio.ready();
+  expect(e.state.current?.id).toBe('C');
+  expect(e.state.queue).toEqual(['C', 'A']);
+  expect([e.time, audio.paused]).toEqual([0, false]);
+  URL.revokeObjectURL(audio.src);
+});
 
 it('seeks through a full HTTP 200, preserves paused position across reload and clamps the end', async () => {
   const { e, audio } = await setup();

@@ -1,8 +1,9 @@
 import React from 'react';
 
-export type IconName = 'play' | 'pause' | 'prev' | 'next' | 'shuffle' | 'repeat' | 'repeat1' | 'volume' | 'mute' | 'down' | 'search' | 'fish' | 'note' | 'list' | 'close' | 'sun' | 'moon' | 'auto' | 'gear' | 'tune' | 'grip' | 'lyrics' | 'disc' | 'scene' | 'thumb' | 'comment' | 'share' | 'more';
+export type IconName = 'expand' | 'play' | 'pause' | 'prev' | 'next' | 'shuffle' | 'repeat' | 'repeat1' | 'volume' | 'mute' | 'down' | 'search' | 'fish' | 'note' | 'list' | 'close' | 'sun' | 'moon' | 'auto' | 'gear' | 'tune' | 'grip' | 'lyrics' | 'disc' | 'scene' | 'thumb' | 'comment' | 'share' | 'more';
 
 const PATHS: Record<IconName, React.ReactNode> = {
+  expand: <path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5" />,
   thumb: <path d="M7 10v11H3V10h4l4-7c.6-1.1 3 .2 3 2v4h5a2 2 0 0 1 2 2.4l-1.6 7.8a2.2 2.2 0 0 1-2.2 1.8H7" />,
   comment: <g><path d="M6 4h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-7l-5 3v-3a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Z"/><path d="M8 10h8m-8 4h4"/></g>,
   share: <path d="M14 4v5C7 9 4 13 3 20c3-4 6-6 11-5v5l8-8Z" />,

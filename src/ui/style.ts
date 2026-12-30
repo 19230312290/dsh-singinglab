@@ -40,6 +40,9 @@ ${biliStyle}
 
 /* ── 正在播放：场景 ── */
 .sl-now { position: absolute; inset: 0; overflow: hidden; }
+.sl-player-empty { position:absolute; inset:0; margin:auto; width:fit-content; max-width:90%; height:fit-content;
+  padding:18px; text-align:center; border-radius:22px; background:var(--glass); backdrop-filter:blur(20px); }
+.sl-player-empty [role="alert"] { margin-bottom:12px; font-size:14px; }
 .sl-scene { position: absolute; inset: 0; overflow: hidden; background: #cfe4fa; }
 .sl-custom { position: absolute; inset: 0; background: #070a12; }
 .sl-custom > :is(video, img, iframe) { width: 100%; height: 100%; border: 0; display: block; }
@@ -495,6 +498,11 @@ body:has(.sl-view-now .sl-mv-tools):has(.sl-view-now .sl-pill) .sl-toast { top: 
 .sl-hero-title { margin-top: 12px; font-size: clamp(22px, 3cqw, 38px); font-weight: 800; letter-spacing: .02em; line-height: 1.2; }
 .sl-hero-sub { margin-top: 6px; font-size: 14px; color: var(--ink-2); }
 .sl-hero-actions { margin-top: 18px; display: flex; gap: 10px; flex-wrap: wrap; }
+@container (max-width: 970px) {
+  .sl-root .sl-hero-actions .sl-btn + .sl-btn { display:inline-flex; padding-inline:12px; }
+  .sl-hero-actions .sl-btn + .sl-btn span { display:none; }
+  .sl-root .sl-hero-text { max-width:max(212px,48%); }
+}
 .sl-btn { display: inline-flex; align-items: center; gap: 8px; height: 42px; padding: 0 18px; border-radius: 99px; font-size: 14px; font-weight: 650;
   background: rgba(255,255,255,.8); color: var(--ink); box-shadow: 0 8px 20px -12px rgba(30,70,140,.6), inset 0 0 0 1px rgba(30,52,102,.08);
   transition: transform .25s var(--ease), box-shadow .25s; }
@@ -547,6 +555,8 @@ body:has(.sl-view-now .sl-mv-tools):has(.sl-view-now .sl-pill) .sl-toast { top: 
   box-shadow: 0 18px 40px -18px rgba(26,72,150,.55), inset 0 0 0 1px rgba(255,255,255,.85); }
 .sl-mini-cover { width: 64px; height: 40px; border-radius: 10px; object-fit: cover; flex: none; }
 .sl-mini-text { flex: 1; min-width: 0; }
+.sl-mini-open { min-width:0; flex:1; display:flex; gap:12px; text-align:left; align-items:center; border-radius:10px; }
+.sl-mini-text > span { display:block; }
 .sl-mini-title { font-size: 14px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sl-mini-sub { font-size: 12px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sl-play-sm { width: 42px; height: 42px; }

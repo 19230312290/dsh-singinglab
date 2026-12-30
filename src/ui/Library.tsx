@@ -104,7 +104,7 @@ export function Library({ onOpenNow, heroImage, onLocal }: { onOpenNow: () => vo
     engine.playCollection(song.id, order.map(x => x.id), shuffle, !!source || folder.id !== 'all' || !!q);
     onOpenNow();
   };
-  const resume = !!s.current && folder.id === 'all' && !q && folder.sort === 'recent' && !folder.monthly;
+  const playLabel = folder.id === 'all' ? '开始播放' : '顺序播放';
 
   return (
     <div className="sl-library">
@@ -118,11 +118,12 @@ export function Library({ onOpenNow, heroImage, onLocal }: { onOpenNow: () => vo
           <div className="sl-hero-title">今天想听她唱什么？</div>
           <div className="sl-hero-sub">{groups.length} 首歌 · {s.songs.length} 个演唱版本</div>
           <div className="sl-hero-actions">
-            <button className="sl-btn sl-btn-primary" disabled={!resume && !playlist.length} onClick={() => {
-              if (resume) { if (!s.playing) engine.toggle(); onOpenNow(); }
-              else if (playlist[0]) play(playlist[0], false);
-            }}>
-              <Icon name="play" size={18} /> {resume ? '继续播放' : folder.id === 'all' ? '开始播放' : '顺序播放'}
+            <button className="sl-btn sl-btn-primary" onClick={onOpenNow}>
+              <Icon name="expand" size={18} /> 进入播放页
+            </button>
+            <button className="sl-btn" title={playLabel} aria-label={playLabel} disabled={!playlist.length}
+              onClick={() => { if (playlist[0]) play(playlist[0], false); }}>
+              <Icon name="play" size={18} /><span>{playLabel}</span>
             </button>
             <button className="sl-btn" aria-label="随机播放" title="随机播放" disabled={!playlist.length} onClick={() => {
               const pick = playlist[Math.floor(Math.random() * playlist.length)];
@@ -265,12 +266,14 @@ function MiniBar({ onOpen }: { onOpen: () => void }) {
   if (!s.current) return null;
   const song = namedSong(s.current, s.collections);
   return (
-    <div className="sl-mini" onClick={onOpen}>
+    <div className="sl-mini">
+      <button className="sl-mini-open" onClick={onOpen} aria-label={'进入播放页，' + song.title} title={song.title}>
       <img className="sl-mini-cover" src={api.coverUrl(s.current.id)} alt="" />
-      <div className="sl-mini-text">
-        <div className="sl-mini-title">{song.title}</div>
-        <div className="sl-mini-sub">{[song.voice, song.who || song.artist].filter(Boolean).join(' · ')}</div>
-      </div>
+      <span className="sl-mini-text">
+        <span className="sl-mini-title">{song.title}</span>
+        <span className="sl-mini-sub">{[song.voice, song.who || song.artist].filter(Boolean).join(' · ')}</span>
+      </span>
+      </button>
       <button className="sl-ctl" onClick={(e) => { e.stopPropagation(); engine.step(-1); }} title="上一首"><Icon name="prev" /></button>
       <button className="sl-ctl sl-play sl-play-sm" onClick={(e) => { e.stopPropagation(); engine.toggle(); }} title={s.playing ? '暂停' : '播放'}>
         <Icon name={s.playing ? 'pause' : 'play'} />

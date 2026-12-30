@@ -41,7 +41,12 @@ export function NowPlaying({ active, spec, onBack, theme, onTheme }: Props) {
         </button>
       ) : null}
       <button className="sl-back" onClick={onBack} title="回到歌库"><Icon name="down" /></button>
-      {collapsed ? (
+      {!song && !state.loading ? (
+        <div className="sl-player-empty">
+          {state.error && <div role="alert">{state.error}</div>}
+          <button className="sl-btn sl-btn-primary" onClick={onBack}><Icon name="disc" size={18} />从歌库选一首歌</button>
+        </div>
+      ) : collapsed ? (
         <button className="sl-back sl-expand" onClick={() => setCollapsed(false)} title="展开播放器" aria-label="展开播放器">
           <Icon name="disc" size={18} /><span>展开</span>
         </button>
