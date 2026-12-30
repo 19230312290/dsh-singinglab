@@ -89,7 +89,10 @@ export function App() {
       if (e.defaultPrevented || el?.closest('input, textarea, select, [role="slider"]') || el?.isContentEditable) return;
       if (!document.querySelector('.sl-root') || document.querySelector('.sl-editor, .sl-lyric-dialog, .sl-display-dialog, .sl-bili-dialog, .sl-wall-panel')) return;
       if (e.code === 'Space' && el?.closest('button')) return;
-      if (e.code === 'Space') { e.preventDefault(); engine.toggle(); }
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (view !== 'now' || engine.state.current || engine.state.loading) engine.toggle();
+      }
       else if (e.code === 'ArrowRight' && view === 'now') engine.seek(engine.time + 5);
       else if (e.code === 'ArrowLeft' && view === 'now') engine.seek(engine.time - 5);
       else if (e.code === 'Escape' && view === 'now') setView('library');
