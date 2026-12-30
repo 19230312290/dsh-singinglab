@@ -31,7 +31,8 @@ export interface PlayerState {
   /** 一条提示（学会了、没学成） */
   toast: { id: number; text: string; songId?: string } | null;
   /** 要打开「学歌设置」（点了学歌但还没准备好） */
-  studioAsk: number;
+  studioOpen: boolean;
+  studioRevision: number;
   /** 要打开修音页的那首歌 */
   editing: string | null;
   /** 大肥鱼在对话里改了哪首的音高（修音页开着那首就刷新） */
@@ -83,7 +84,7 @@ class Engine {
     collections: emptyCollections(),
     songs: [], queue: [], index: -1, current: null, loading: false, playing: false,
     duration: 0, volume: readVolume(), shuffle: false, repeat: 'all', error: null,
-    jobs: [], learnMissing: null, toast: null, studioAsk: 0, editing: null, edited: null, panelOpen: false,
+    jobs: [], learnMissing: null, toast: null, studioOpen: false, studioRevision: 0, editing: null, edited: null, panelOpen: false,
   };
   private jobTimer = 0;
   private seenDone = new Set<string>();
@@ -117,7 +118,8 @@ class Engine {
 
   /** 「唱歌」面板挂载/卸载时同步；全局迷你播放条据此让位或出现 */
   setPanelOpen(open: boolean): void {
-    if (this.state.panelOpen !== open) this.set({ panelOpen: open });
+    if (this.state.panelOpen !== open)
+      this.set(open ? { panelOpen: true } : { panelOpen: false, studioOpen: false });
   }
 
   /** 学歌状态：有在学的每 1.5 秒问一次，没有就 8 秒一次 */
@@ -196,15 +198,17 @@ class Engine {
       return true;
     } catch (err) {
       const msg = (err as Error).message;
-      // 还没准备好：直接把学歌设置打开，那里有一键准备
-      if (/还没准备好|还没有|还缺模型/.test(msg)) this.set({ studioAsk: Date.now() });
       this.notify(msg);
       return false;
     }
   }
 
   openStudio(): void {
-    this.set({ studioAsk: Date.now() });
+    this.set({ studioOpen: true });
+  }
+
+  closeStudio(): void {
+    this.set({ studioOpen: false, studioRevision: this.state.studioRevision + 1 });
   }
 
   openEditor(id: string | null): void {

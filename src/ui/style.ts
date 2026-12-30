@@ -369,6 +369,18 @@ body:has(.sl-view-now .sl-mv-tools):has(.sl-view-now .sl-pill) .sl-toast { top: 
 
 /* 学歌设置 */
 .sl-studio-wrap { z-index: 9; }
+.sl-first-tip, .sl-studio-entry { display:flex; align-items:center; gap:10px; flex-wrap:wrap; font-size:13px; }
+.sl-studio-entry { justify-content:space-between; }
+.sl-studio-entry label { display:flex; align-items:center; gap:6px; cursor:pointer; }
+.sl-first-tip { padding:12px 16px; margin:8px 5% 14px; border-radius:16px; color:#edf5ff; background:#243c68; }
+.sl-first-tip span { flex:1 1 180px; line-height:1.55; }
+.sl-first-tip small { display:block; font-size:12px; }
+.sl-root :is(.sl-first-tip,.sl-studio-entry) button { padding:6px 10px; border-radius:12px; background:#84adff36; font-weight:600; }
+.sl-first-tip button:hover { background:#84adff66; }
+.sl-studio .sl-guide { position:sticky; top:-12px; z-index:3; margin:10px 0; }
+.sl-lib-scroll:has(.sl-first-tip) .sl-studio-btn, .sl-studio[data-guide="0"] .sl-voices, .sl-studio[data-guide="1"] .sl-voice-settings {
+  outline:2px solid #76aaff; outline-offset:3px; border-radius:14px;
+}
 .sl-studio { width: min(620px, calc(100% - 32px)); max-height: calc(100% - 48px); overflow-y: auto; padding: 20px; border-radius: 26px;
   background: rgba(246,250,255,.94); box-shadow: 0 30px 80px -30px rgba(20,60,140,.7); scrollbar-width: thin; }
 .sl-theme-night .sl-studio { background: rgba(16,24,54,.95); }
