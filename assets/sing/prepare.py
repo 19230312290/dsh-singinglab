@@ -447,6 +447,7 @@ def main() -> None:
     ap.add_argument("--title", default=""); ap.add_argument("--artist", default=""); ap.add_argument("--source", default=""); ap.add_argument("--who", default="")
     ap.add_argument("--max-sec", type=float, default=360); ap.add_argument("--key", type=int)
     ap.add_argument("--source-title", default="")
+    ap.add_argument("--offline", action="store_true", help="本地音源不联网搜索歌词")
     ap.add_argument("--source-mode", choices=("auto", "mix", "acapella"))
     ap.add_argument("--meta", help="JSON 文件：title、artist、source、who（远程学歌用，避开命令行转义）")
     a = ap.parse_args()
@@ -527,23 +528,26 @@ def main() -> None:
     dry = librosa.load(dry_path, sr=SR, mono=True)[0]
     # 歌词：网易云按歌名找，语音识别核对是不是这首，对齐到干声，给舞台的文字 PV 用。找不到、对不上都只是没字幕，不影响学歌
     t = time.time()
-    try:
-        import lyrics as lyric_finder
-        if not cfg.get("whisperModel"):
-            raise RuntimeError("sing.json 没配 whisperModel，核对不了是不是这首歌的词")
-        y16 = librosa.resample(dry, orig_sr=SR, target_sr=lyric_finder.SR)
-        lines, found = lyric_finder.pick(a.title, lyric_finder.features(y16, lyric_finder.SR), lyric_finder.transcribe(y16, cfg["whisperModel"]))
-        # 词对上了、行首时间对不上（翻唱改了节奏）：整首听一遍，歌词逐字对到干声上
-        if not lines and found.get("id"):
-            lrc = lyric_finder.get(f"{lyric_finder.API}/song/lyric?id={found['id']}&lv=1&tv=-1").get("lrc", {}).get("lyric", "")
-            texts = [w for _, w in lyric_finder.parse_lrc(lrc)]
-            if len(texts) >= 4:
-                heard = lyric_finder.heard_units(y16, cfg["whisperModel"], lyric_finder.guess_language(texts))
-                aligned, rep = lyric_finder.align(texts, heard)
-                if rep["linesMatched"] >= len(texts) * 0.5:
-                    lines, found = aligned, {**found, **rep, "found": True, "reason": None}
-    except Exception as err:
-        lines, found = [], {"found": False, "reason": f"{type(err).__name__}: {err}"[:200]}
+    if a.offline:
+        lines, found = [], {"found": False, "reason": "本地音源不联网搜索歌词，可在播放页导入"}
+    else:
+        try:
+            import lyrics as lyric_finder
+            if not cfg.get("whisperModel"):
+                raise RuntimeError("sing.json 没配 whisperModel，核对不了是不是这首歌的词")
+            y16 = librosa.resample(dry, orig_sr=SR, target_sr=lyric_finder.SR)
+            lines, found = lyric_finder.pick(a.title, lyric_finder.features(y16, lyric_finder.SR), lyric_finder.transcribe(y16, cfg["whisperModel"]))
+            # 词对上了、行首时间对不上（翻唱改了节奏）：整首听一遍，歌词逐字对到干声上
+            if not lines and found.get("id"):
+                lrc = lyric_finder.get(f"{lyric_finder.API}/song/lyric?id={found['id']}&lv=1&tv=-1").get("lrc", {}).get("lyric", "")
+                texts = [w for _, w in lyric_finder.parse_lrc(lrc)]
+                if len(texts) >= 4:
+                    heard = lyric_finder.heard_units(y16, cfg["whisperModel"], lyric_finder.guess_language(texts))
+                    aligned, rep = lyric_finder.align(texts, heard)
+                    if rep["linesMatched"] >= len(texts) * 0.5:
+                        lines, found = aligned, {**found, **rep, "found": True, "reason": None}
+        except Exception as err:
+            lines, found = [], {"found": False, "reason": f"{type(err).__name__}: {err}"[:200]}
     times["lyrics"] = round(time.time() - t, 1)
     emit(step="lyrics", state="done", lines=len(lines), **found)
     # 清唱和回退的人声只测基频、校验短尖峰，不做基于第二声部的八度判断。

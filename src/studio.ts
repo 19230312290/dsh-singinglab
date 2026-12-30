@@ -79,7 +79,7 @@ export class Studio {
   }
 
   // 排队到开始转换之间可能切换角色或重启。只记录选择，不让请求指定模型文件路径。
-  async take(mode: SourceMode, voiceId?: string): Promise<Take | undefined> {
+  async take(mode: SourceMode, voiceId?: string, offline = false): Promise<Take | undefined> {
     if (this.manual) {
       if (voiceId) throw new Error('手动模式请在自己的配置文件中选择声音');
       return undefined;
@@ -87,7 +87,9 @@ export class Studio {
     const s = this.settings();
     const v = await this.voices.get(voiceId ?? s.voice);
     if (!v) throw new Error('还没有可用的角色声音，请在学歌设置里选择或导入');
-    return { sourceMode: mode, recipe: s.recipe, voice: v.id, voiceName: v.name,
+    // A local file never needs online lyric matching or its ASR model.
+    const recipe = offline ? { id: 'custom', custom: { ...resolveRecipe(this.catalog, s.recipe).use, lyrics: null } } : s.recipe;
+    return { sourceMode: mode, recipe, voice: v.id, voiceName: v.name,
       voiceFocus: s.voiceFocus, focusRate: s.focusRate, preciseSeparation: s.preciseSeparation };
   }
 
@@ -148,9 +150,15 @@ export class Studio {
       focusRate: cfg.focusRate };
   }
 
+  manualPlan(): Plan | undefined {
+    if (!this.manual) return;
+    const { python, config, remote } = this.settings();
+    return { python, config, key: null, remote, env: this.env(false), recipe: 'manual' };
+  }
+
   async plan(out: string, take?: Take): Promise<Plan> {
     const settings = this.settings();
-    if (!take && this.manual) return { python: settings.python, config: settings.config, key: null, remote: settings.remote, env: this.env(false), recipe: 'manual' };
+    if (!take && this.manual) return this.manualPlan()!;
     const s = take ?? settings;
     const mode = take?.sourceMode ?? 'auto';
     const recipe = resolveRecipe(this.catalog, s.recipe);

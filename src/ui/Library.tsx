@@ -8,6 +8,7 @@ import { sourceKey } from '../songGroups';
 import { catalog, matchesVersion, namedSong, visibleAlbums } from '../collections';
 import { AlbumGrid, ArrangeBar, FolderPicker, SortPicker, useOrganizer } from './Collections';
 import { Versions } from './Versions';
+import { LocalImport } from './LocalImport';
 import { LearnConfirm } from './LearnConfirm';
 import { api, type Hit, type SongSummary } from './api';
 import { getEngine } from './engine';
@@ -17,7 +18,8 @@ import { Icon } from './icons';
 
 interface Result { q: string; page: number; hits: Hit[]; loading: boolean; more?: boolean; error?: string }
 
-export function Library({ onOpenNow, heroImage, onLocal }: { onOpenNow: () => void; heroImage: string | null; onLocal?: () => void }) {
+export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroImage: string | null }) {
+  const [importing, setImporting] = useState(false);
   const customHero = useWallBackground('hero');
   const engine = getEngine();
   const s = useSyncExternalStore(engine.subscribe, engine.getState);
@@ -99,7 +101,7 @@ export function Library({ onOpenNow, heroImage, onLocal }: { onOpenNow: () => vo
     }
   };
   const keys = useSearchKeys(() => void searchBili());
-  const local = onLocal && (() => { setChoice(undefined); onLocal(); });
+  const local = () => { setChoice(undefined); setImporting(true); };
   const play = (song: SongSummary, shuffle = s.shuffle) => {
     const order = source?.versions ?? playlist;
     engine.playCollection(song.id, order.map(x => x.id), shuffle, !!source || folder.id !== 'all' || !!q);
@@ -200,6 +202,7 @@ export function Library({ onOpenNow, heroImage, onLocal }: { onOpenNow: () => vo
       {tools.overlay}
       {choice && <SourceDialog choice={choice} close={() => setChoice(undefined)} search={searchBili} onLocal={local}
         select={hit => { setChoice(undefined); setPicking(hit); }} />}
+      {importing && <LocalImport onClose={() => setImporting(false)} onSelect={hit => { setImporting(false); setPicking(hit); }} />}
       {picking ? <LearnConfirm hit={picking} onClose={() => setPicking(null)} /> : null}
     </div>
   );

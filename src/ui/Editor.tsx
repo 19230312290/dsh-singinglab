@@ -17,6 +17,7 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { localRef } from '../localSource';
 import { sourceKey } from '../songGroups';
 import { api, type EditData, type EditOp, type SongSummary, type Stem } from './api';
 import { getEngine } from './engine';
@@ -236,6 +237,12 @@ export function editorVersion(songs: SongSummary[], original: SongSummary | unde
 
 /** 老歌没留下分轨时，只允许对可确认的原模型和原版本发起重学。 */
 export function editorRelearnRequest(song?: SongSummary): Parameters<typeof api.learn>[0] | null {
+  const local = localRef(song?.localOrigin);
+  if (local && song?.voiceId && /^local-v[0-9a-f]{20}$/.test(song.id)) return {
+    ...local, sourceTitle: song.sourceTitle, title: song.title, artist: song.artist, autoplay: false,
+    targetId: song.id, voiceId: song.voiceId, relearn: true,
+    sourceMode: song.vocalRoute === 'acapella' ? 'acapella' : 'auto',
+  };
   if (!song?.bvid || !song.voiceId || !song.page || !Number.isSafeInteger(song.page) || song.page < 1) return null;
   const base = `${song.bvid}-p${song.page}`;
   if (song.id !== base && (!song.id.startsWith(base) || !/^-v[0-9a-f]{20}$/.test(song.id.slice(base.length)))) return null;
