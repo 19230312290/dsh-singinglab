@@ -4,7 +4,7 @@ import type { Collections } from '../collections';
 
 export type { Job } from '../learner';
 
-export interface Hit { bvid: string; page: number; title: string; up: string; durationSec: number; views: number; cover: string; guess: string }
+export interface Hit { parts?: { page: number; title: string; durationSec: number }[]; bvid: string; page: number; title: string; up: string; durationSec: number; views: number; cover: string; guess: string }
 
 export type { LyricLine, Section, SongDetail, SongSummary } from '../library';
 export type { EditOp, VocalEdit } from '../editor';
@@ -72,7 +72,7 @@ export const api = {
   song: (id: string) => get<{ song: SongDetail }>(`song?id=${encodeURIComponent(id)}`).then((r) => r.song),
   audioUrl: (id: string) => `${BASE}/audio?id=${encodeURIComponent(id)}`,
   coverUrl: (id: string) => `${BASE}/cover?id=${encodeURIComponent(id)}`,
-  search: (q: string) => post<{ hits: Hit[] }>('search', { q }).then((r) => r.hits),
+  search: (q: string, page = 1) => post<{ hits: Hit[]; hasMore?: boolean; received?: number }>('search', { q, page }),
   setup: () => get<{ supportsVersions?: boolean; mode: string; voices: EditData['voices']; voice: string | null; preciseSeparation: boolean; recipe: { use: { karaoke: string | null } } }>('studio'),
   learn: (req: { bvid: string; page?: number; title: string; artist?: string; autoplay?: boolean; relearn?: boolean; targetId?: string; voiceId?: string; sourceMode?: Job['sourceMode'] }) => post<{ job: Job }>('learn', req).then((r) => r.job),
   edit: async (id: string): Promise<EditData> => {

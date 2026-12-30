@@ -5,6 +5,12 @@ const variants: Record<string, string> = {
   譜: '谱', 傷: '伤', 償: '偿', 連: '连', 聯: '联', 熱: '热', 異: '异', 結: '结',
   値: '值', 夢: '梦', 聲: '声', 樂: '乐', 楽: '乐', 愛: '爱', 會: '会',
 };
+const traditional = new Map(Object.entries(variants).reverse().map(([t, s]) => [s, t]));
+export function alternateSpelling(text: string) {
+  const simplified = Array.from(text, c => variants[c] ?? c).join('');
+  return simplified !== text ? simplified : Array.from(text, c => traditional.get(c) ?? c).join('');
+}
+
 export function fold(text: string): string {
   return Array.from(text.normalize('NFKC').toLowerCase().replace(/[\p{P}\p{S}\s]/gu, ''), (c) => variants[c] ?? c).join('').replace(/连盟/g, '联盟');
 }

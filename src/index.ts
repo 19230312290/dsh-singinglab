@@ -39,7 +39,8 @@ import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { registerWallpapers } from './wallpaper';
 import { registerWallPrefs } from './wallPrefs';
-import { Bili, guessTitle, parseVideoRef } from './bili';
+import { Bili, BiliError, lookupBili } from './bili';
+import { videoSource } from './videoSource';
 import { Covers } from './covers';
 import { EditWorker, b64, checkPitch, editDir, hasEdit, readEditState, readEditTracks, type EditOp } from './editor';
 import { Learner } from './learner';
@@ -463,26 +464,20 @@ export function apply(ctx: HostContext): void {
   });
 
   route('/api/dsh-singinglab/search', ['POST'], async (request) => {
-    const body = await request.json().catch(() => ({})) as { q?: string };
-    const q = String(body.q ?? '').trim().slice(0, 80);
-    if (!q) return json({ ok: false, error: '要搜什么？' }, 400);
-    const ref = parseVideoRef(q);
-    if (ref) {
-      const info = await bili.info(ref.bvid);
-      if (!info) return json({ ok: false, error: '找不到这个视频' }, 404);
-      const part = ref.page ? info.parts.find((p) => p.page === ref.page) : info.parts[0];
-      if (ref.page && !part) return json({ ok: false, error: '找不到指定的分 P' }, 404);
-      return json({ ok: true, hits: [{ bvid: info.bvid, page: part?.page ?? 1, title: info.title, up: info.up, durationSec: part?.durationSec ?? info.durationSec, views: 0, cover: info.cover, guess: guessTitle(info.title) }] });
+    const body = await request.json().catch(() => ({})) as { q?: string; page?: number };
+    try {
+      return json({ ok: true, ...await lookupBili(bili, String(body.q ?? ''), body.page) });
+    } catch (err) {
+      return json({ ok: false, error: err instanceof BiliError ? err.message : '暂时无法查询 B 站，请稍后重试。' }, 400);
     }
-    const hits = await bili.search(q);
-    if (!hits) return json({ ok: false, error: 'B 站搜索暂时用不了，过一会儿再试' }, 502);
-    return json({ ok: true, hits: hits.map((h) => ({ ...h, page: 1, guess: guessTitle(h.title, q) })) });
   });
 
   route('/api/dsh-singinglab/learn', ['POST'], async (request) => {
     const body = await request.json().catch(() => ({})) as { bvid?: string; page?: number; title?: string; artist?: string; autoplay?: boolean; relearn?: boolean; targetId?: string; voiceId?: string; sourceMode?: string };
-    const ref = parseVideoRef(String(body.bvid ?? ''));
+    const ref = videoSource(String(body.bvid ?? ''));
     if (!ref || !learner) return json({ ok: false, error: '没有 BV 号' }, 400);
+    if (body.page !== undefined && (!Number.isSafeInteger(body.page) || body.page < 1 ||
+        (ref.page !== undefined && ref.page !== body.page))) return json({ ok: false, error: '请重新确认分 P' }, 400);
     const mode = sourceMode(body.sourceMode);
     const take = await studio!.take(mode, body.voiceId);
     const lack = await studio!.check(take);

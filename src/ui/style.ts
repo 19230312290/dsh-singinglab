@@ -3,6 +3,7 @@
  * 深色字用藏青（--ink），强调色是天蓝（--sky）。
  */
 
+import { sourceStyle } from './sourceStyle';
 import { biliStyle } from './biliStyle';
 import { versionsStyle } from './versionsStyle';
 import { collectionStyle } from './collectionStyle';
@@ -754,4 +755,5 @@ body:has(.sl-view-now .sl-mv-tools):has(.sl-view-now .sl-pill) .sl-toast { top: 
 .sl-ed-empty { flex: 1; display: grid; place-content: center; justify-items: center; gap: 14px; color: #b9c6dc; font-size: 14px; }
 ${versionsStyle}
 ${collectionStyle}
+${sourceStyle}
 `;

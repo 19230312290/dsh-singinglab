@@ -1,3 +1,5 @@
+import { videoSource, type VideoSource } from '../videoSource';
+
 // 与 DSH NEXT 的 Sidebar Browser 使用相同的隔离页面接口。旧宿主没有该能力。
 export interface BrowserBridge {
   acquire(workspace: string): Promise<{ lease: string; partition: string }>;
@@ -36,9 +38,29 @@ export function openMVGuest(
   return mountGuest(bridge, host, url, state => { if (state === 'failed') failed(); }, onReady);
 }
 
+/** 只从地址栏识别视频，不读取网页内容或登录数据，也不为外部页面启用弹窗。 */
+export function openSearchGuest(
+  bridge: BrowserBridge, host: HTMLElement, url: string, status: (s: GuestState) => void,
+  onChange: (source: VideoSource | null) => void,
+) {
+  let current: (() => VideoSource | null) | undefined;
+  const close = mountGuest(bridge, host, url, status, undefined, (view, signal) => {
+    current = () => {
+      if (signal.aborted) return null;
+      try { return videoSource(view.getURL()); } catch { return null; }
+    };
+    const update = () => onChange(current!());
+    view.addEventListener('did-navigate', update, { signal });
+    view.addEventListener('did-navigate-in-page', update, { signal });
+    update();
+  });
+  return { close, selected: () => current?.() ?? null };
+}
+
 function mountGuest(
   bridge: BrowserBridge, host: HTMLElement, url: string, status: (s: GuestState) => void,
   onPlayer?: (view: MVGuest) => void,
+  onSearch?: (view: Pick<MVGuest, 'getURL' | 'addEventListener'>, signal: AbortSignal) => void,
 ) {
   const lifetime = new AbortController();
   const { signal } = lifetime;
@@ -64,13 +86,16 @@ function mountGuest(
     if (onPlayer) {
       if (target.origin !== 'https://player.bilibili.com' || target.pathname !== '/player.html' ||
           !/^BV[0-9a-zA-Z]{10}$/.test(target.searchParams.get('bvid') ?? '')) return fail();
+    } else if (onSearch) {
+      if (target.origin !== 'https://search.bilibili.com' || target.pathname !== '/video' ||
+          !target.searchParams.get('keyword')?.trim()) return fail();
     } else if (target.origin !== 'https://www.bilibili.com' ||
         !/^\/video\/BV[0-9a-zA-Z]{10}\/$/.test(target.pathname)) return fail();
-    const reservation = await bridge.acquire(onPlayer ? 'dsh-singinglab:mv' : 'dsh-singinglab:bili');
+    const reservation = await bridge.acquire(onPlayer ? 'dsh-singinglab:mv' : onSearch ? 'dsh-singinglab:search' : 'dsh-singinglab:bili');
     if (signal.aborted) return release(reservation.lease);
     lease = reservation.lease;
     const view = guest = document.createElement('webview') as Guest;
-    view.setAttribute('aria-label', onPlayer ? 'B 站静音 MV' : 'B 站原视频互动页');
+    view.setAttribute('aria-label', onPlayer ? 'B 站静音 MV' : onSearch ? 'B 站视频搜索' : 'B 站原视频互动页');
     if (onPlayer) view.tabIndex = -1;
     view.setAttribute('name', lease);
     view.setAttribute('partition', reservation.partition);
@@ -82,6 +107,7 @@ function mountGuest(
       initialized = true;
       clearTimeout(timer);
       if (onPlayer) onPlayer(view as MVGuest);
+      if (onSearch) onSearch(view as MVGuest, signal);
       status('ready');
     };
     view.addEventListener('dom-ready', () => {
