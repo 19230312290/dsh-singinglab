@@ -43,7 +43,8 @@ export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroI
   useEffect(() => {
     if (!picking && !group) return;
     const handle = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || scroll.current?.closest('[inert]') ||
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+        document.querySelector('.sl-learn-confirm[aria-busy="true"]') || scroll.current?.closest('[inert]') ||
         document.querySelector('.sl-editor, .sl-studio, .sl-lyric-dialog, .sl-display-dialog, .sl-collection-dialog')) return;
       if (picking) setPicking(null);
       else back();
