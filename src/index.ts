@@ -50,6 +50,7 @@ import { sourceMode, Studio } from './studio';
 import { pushCommand, runtime, setStarted } from './runtime';
 import { compose } from './pitch';
 import { Library, validId } from './library';
+import { locateVersion } from './locateVersion';
 import { registerLyricsImport } from './lyricsImport';
 import { collectionStore } from './collectionStore';
 import { saveAsVersion } from './editVersion';
@@ -237,6 +238,8 @@ export function apply(ctx: HostContext): void {
     const song = await lyrics.detail(id);
     return song ? json({ ok: true, song }) : json({ ok: false, error: '歌库里没有这首' }, 404);
   });
+
+  route('/api/dsh-singinglab/locate', ['POST'], request => locateVersion(request, library));
 
   route('/api/dsh-singinglab/audio', ['GET'], async (request) => {
     const id = idOf(request);

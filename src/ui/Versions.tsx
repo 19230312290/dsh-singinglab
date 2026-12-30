@@ -3,6 +3,7 @@ import { songPage, type SongGroup, type SongSource } from '../songGroups';
 import type { AlbumGroup } from '../collections';
 import { api, type Hit, type SongSummary } from './api';
 import { Icon } from './icons';
+import { VersionFile } from './VersionFile';
 
 function Cover({ song }: { song: SongSummary }) {
   const [failed, setFailed] = useState('');
@@ -85,6 +86,7 @@ export function Versions({ group, source, currentId, playing, onRoot, onBack, on
             <span className="sl-version-count">{selected && playing ? '播放中' : duration(song.durationSec)}</span>
           </button>
           <button className="sl-version-rename" disabled={renameDisabled} onClick={() => onRename(song)}>版本改名</button>
+          <VersionFile song={song} />
         </div>;
       })}
     </div>
