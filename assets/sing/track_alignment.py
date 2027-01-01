@@ -58,8 +58,92 @@ def _channel(offsets, rate, tolerance_ms):
     return dict(status=status, lag_ms=round(ms, 3), windows=offsets)
 
 
+def _read(files, pos, width):
+    blocks = []
+    for f in files:
+        f.seek(int(pos))
+        block = f.read(width, always_2d=True)
+        if len(block) != width or not np.isfinite(block).all():
+            raise ValueError("分轨中有无效采样或读取不完整")
+        blocks.append(block)
+    return blocks
+
+
+def _fine_scan(files, tracks, rate, n, tolerance_ms):
+    """Overlap 250 ms windows to check syllables straddling earlier window boundaries."""
+    width, hop = round(rate / 4), round(rate / 8)
+    stride = max(1, round(rate / 12000))
+    cells = {k: [dict(active=0, valid=0, lag=[], suspect=[]) for _ in rows] for k, rows in tracks.items()}
+    starts = list(range(0, n - width + 1, hop))
+    if starts[-1] + width != n:
+        starts.append(n - width)
+    # Read sixteen windows at a time, including the overlap across block boundaries.
+    for base in range(0, len(starts), 16):
+        start = starts[base]
+        positions = [p - start for p in starts[base:base + 16]]
+        length = positions[-1] + width
+        blocks = _read(files, start, length)
+        # The lower-rate pass only selects candidates. Confirm outliers before blocking export.
+        reduced = [x[:len(x) // stride * stride].reshape(-1, stride, x.shape[1]).mean(axis=1)
+                   for x in blocks]
+        for idx, key in enumerate(tracks, 1):
+            for ch, cell in enumerate(cells[key]):
+                a, b = min(ch, files[idx].channels - 1), min(ch, files[0].channels - 1)
+                x, y = blocks[idx][:, a], blocks[0][:, b]
+                unresolved = 0
+                for pos in positions:
+                    end = pos + width
+                    if np.max(np.abs(x[pos:end])) < 1e-6:
+                        continue
+                    cell["active"] += 1
+                    i, j = pos // stride, end // stride
+                    lag = _offset(reduced[idx][i:j, a], reduced[0][i:j, b], rate / stride, (j - i) // 4)
+                    if lag is not None:
+                        lag *= stride
+                        if abs(lag) + stride > tolerance_ms * rate / 1000:
+                            lag = _offset(x[pos:end], y[pos:end], rate, width // 4)
+                    if lag is None:
+                        unresolved += 1
+                        continue
+                    cell["valid"] += 1
+                    cell["lag"].append(lag)
+                    if abs(lag) * 1000 / rate > tolerance_ms:
+                        cell["suspect"].append((start + pos, lag))
+                # A large offset can have no common samples in a short window.
+                if unresolved >= 8 and length >= rate:
+                    lag = _offset(x, y, rate, min(rate // 2, length // 3))
+                    if lag is not None and abs(lag) * 1000 / rate > tolerance_ms:
+                        cell["suspect"].append((start, lag))
+
+    for key, rows in tracks.items():
+        for row, cell in zip(rows, cells[key]):
+            _summarize(row, cell, rate, tolerance_ms)
+
+
+def _summarize(row, cell, rate, tolerance_ms):
+    valid, active = cell["valid"], cell["active"]
+    suspect = cell["suspect"]
+    row["detail"] = dict(active=active, valid=valid, suspicious=len(suspect))
+    if suspect:
+        pos, lag = suspect[0]
+        row["detail"].update(first_ms=round(pos * 1000 / rate, 3), lag_ms=round(lag * 1000 / rate, 3))
+        offsets = [offset for _, offset in suspect]
+        overlap = any(abs(offset) * 1000 / rate <= tolerance_ms for offset in cell["lag"])
+        if row["status"] == "aligned" or overlap or np.ptp(offsets) * 1000 / rate > max(2., tolerance_ms):
+            row["status"] = "inconsistent"
+        elif len(offsets) >= 2:
+            row.update(status="shifted", lag_ms=round(float(np.median(offsets)) * 1000 / rate, 3))
+    elif active and valid * 4 < active:
+        # A few lucky matches must not certify a largely unrecognizable stem.
+        row["status"] = "uncertain"
+    elif row["status"] == "uncertain" and valid >= 3:
+        # Recover a long silent intro only when the broad scan has no contrary evidence.
+        if all(v is None or abs(v) * 1000 / rate <= tolerance_ms for v in row["windows"]):
+            row.update(status="aligned", lag_ms=round(float(np.median(cell["lag"])) * 1000 / rate, 3))
+
+
 def check(reference: Path, voice: Path, backing: Path, *, tolerance_ms=5.):
-    """Inspect up to nine positions per channel, with a search range of up to ±250 ms."""
+    """Check broad offsets first, then inspect local timing and inter-stem skew."""
     if type(tolerance_ms) not in (int, float) or not 0 <= tolerance_ms <= 50:
         raise ValueError("对齐容差必须在 0 到 50 毫秒之间")
     with ExitStack() as stack:
@@ -76,22 +160,25 @@ def check(reference: Path, voice: Path, backing: Path, *, tolerance_ms=5.):
         stats = {key: [[] for _ in range(channels)] for key in ("voice", "backing")}
         if width >= rate // 4:
             for pos in starts:
-                blocks = []
-                for f in files:
-                    f.seek(int(pos))
-                    block = f.read(width, always_2d=True)
-                    if len(block) != width or not np.isfinite(block).all():
-                        raise ValueError("分轨中有无效采样或读取不完整")
-                    blocks.append(block)
+                blocks = _read(files, pos, width)
                 for ch in range(channels):
                     mix = blocks[0][:, min(ch, files[0].channels - 1)]
                     for i, key in enumerate(stats, 1):
                         x = blocks[i][:, min(ch, files[i].channels - 1)]
                         stats[key][ch].append(_offset(x, mix, rate, limit))
         tracks = {k: [_channel(v, rate, tolerance_ms) for v in rows] for k, rows in stats.items()}
+        if n >= rate and all(c["status"] in ("aligned", "uncertain") for rows in tracks.values() for c in rows):
+            _fine_scan(files, tracks, rate, n, tolerance_ms)
     states = {c["status"] for rows in tracks.values() for c in rows}
     status = next(s for s in ("inconsistent", "shifted", "uncertain", "aligned") if s in states)
-    return dict(status=status, sample_rate=rate, tolerance_ms=tolerance_ms,
+    relative = []
+    for v, b in zip(tracks["voice"], tracks["backing"]):
+        lag = None if None in (v["lag_ms"], b["lag_ms"]) else round(v["lag_ms"] - b["lag_ms"], 3)
+        relative.append(lag)
+        if v["status"] == b["status"] == "aligned" and abs(lag) > tolerance_ms:
+            if status != "inconsistent":
+                status = "shifted"
+    return dict(status=status, sample_rate=rate, tolerance_ms=tolerance_ms, relative_lag_ms=relative,
                 starts=starts.tolist() if width >= rate // 4 else [], window_samples=width,
                 search_samples=limit, tracks=tracks)
 
@@ -107,6 +194,17 @@ def describe(result):
                 parts.append(f"{name}声道 {i} {'晚' if value > 0 else '早'} {abs(value):g} 毫秒")
             elif ch["status"] != "aligned":
                 parts.append(f"{name}声道 {i} {labels[ch['status']]}")
+            detail = ch.get("detail")
+            if detail and detail["suspicious"]:
+                parts.append(f"在 {round(detail['first_ms'] / 1000, 3):g} 秒附近偏移 {detail['lag_ms']:g} 毫秒")
+            elif detail and ch["status"] == "uncertain":
+                if detail["active"]:
+                    parts.append(f"有声短窗中 {detail['valid']}/{detail['active']} 处可以确认")
+                else:
+                    parts.append("未找到足够响的片段")
+    for i, value in enumerate(result.get("relative_lag_ms", []), 1):
+        if value is not None and abs(value) > result["tolerance_ms"]:
+            parts.append(f"声道 {i} 人声和伴奏相差 {abs(value):g} 毫秒")
     return "，".join(parts)
 
 
