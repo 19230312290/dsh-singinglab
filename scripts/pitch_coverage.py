@@ -50,7 +50,31 @@ def _phases(target):
     return phase
 
 
-def report(target, crepe, rmvpe, confidence, *, keep=None, silence=None, start=0, stop=None):
+def _inspect_peaks(target, path, confidence, rmvpe, peak, peak_confidence, scope, eligible):
+    """Compare local peaks against a separate detector without changing the original score."""
+    peak = _aligned(peak, len(target), "peak")
+    q = _aligned(peak_confidence, len(target), "peak_confidence")
+    # A missing path, a padded tail and a measured low-confidence path are different cases.
+    candidates = (scope & (target > 0) & np.isfinite(path) & (path > 0)
+                  & (confidence > 0) & (confidence < .5) & np.isfinite(peak) & (peak > 0)
+                  & (q >= .5) & (q <= 1) & np.isfinite(rmvpe) & (rmvpe > 0))
+
+    def near(a, b):
+        return (a > b / HALF_SEMITONE) & (a < b * HALF_SEMITONE)
+
+    corroborated = candidates & near(peak, rmvpe)
+    near_target = corroborated & near(peak, target) & near(rmvpe, target)
+    return {
+        "candidates": int(candidates.sum()),
+        "excluded_by_keep": np.flatnonzero(candidates & ~eligible).tolist(),
+        "conflict": np.flatnonzero(candidates & ~corroborated).tolist(),
+        "corroborated": np.flatnonzero(corroborated).tolist(),
+        "both_near_target": np.flatnonzero(near_target).tolist(),
+    }
+
+
+def report(target, crepe, rmvpe, confidence, *, keep=None, silence=None, start=0, stop=None,
+           peak=None, peak_confidence=None):
     """Count targets even when the source mask excludes them or a detector stops early."""
     target = _vector(target, "target")
     n = len(target)
@@ -87,13 +111,18 @@ def report(target, crepe, rmvpe, confidence, *, keep=None, silence=None, start=0
             "hit_rate": hits / total if measured else None,
         }
 
-    return {
+    result = {
         "hop_ms": HOP_MS, "start": start, "stop": stop,
         "silence": int(np.count_nonzero(scope & quiet)),
         "untargeted": int(np.count_nonzero(scope & ~pitched & ~quiet)),
         "all": counts(scope),
         **{name: counts(scope & (phase == index)) for index, name in enumerate(PHASES)},
     }
+    if peak is not None or peak_confidence is not None:
+        if peak is None or peak_confidence is None:
+            raise ValueError("补查需要同时提供 peak 和 peak_confidence")
+        result["peak_review"] = _inspect_peaks(target, p, q, v, peak, peak_confidence, scope, eligible)
+    return result
 
 
 def table(data):
@@ -111,6 +140,14 @@ def table(data):
             rate = "<0.1%"
         lines.append(f"{label}\t{row['targets']}\t{row['eligible']}\t{row['valid']}\t"
                      f"{row['hits']}\t{row['off_pitch']}\t{row['missing_ms']}\t{rate}")
+    if "peak_review" in data:
+        review = data["peak_review"]
+        lines.append(f"低置信度补查（不计分）　候选 {review['candidates']} 帧")
+        for key, label in (("corroborated", "逐帧峰与另一测量相近"), ("conflict", "两者分歧"),
+                           ("both_near_target", "相近且都接近目标"), ("excluded_by_keep", "原筛选排除")):
+            indices = review[key]
+            preview = ", ".join(map(str, indices[:12])) + ("…" if len(indices) > 12 else "")
+            lines.append(f"{label} {len(indices)} 帧" + (f"（原帧号 {preview}）" if indices else ""))
     return "\n".join(lines)
 
 
@@ -120,15 +157,19 @@ def main():
     parser.add_argument("--start", type=int, default=0, help="从第几帧开始，首帧编号为 0")
     parser.add_argument("--stop", type=int, help="在哪一帧前停止")
     parser.add_argument("--json", action="store_true", help="输出可导入其他工具的 JSON")
+    parser.add_argument("--inspect-peaks", action="store_true", help="用逐帧峰值补查低置信度位置，不改变评分")
     args = parser.parse_args()
     try:
         archive = np.load(args.input, allow_pickle=False)
         if not isinstance(archive, np.lib.npyio.NpzFile):
             raise ValueError("请提供 NPZ 文件")
         with archive as data:
+            extras = {}
+            if args.inspect_peaks:
+                extras = {"peak": data["peak"], "peak_confidence": data["peak_confidence"]}
             result = report(data["target"], data["crepe"], data["rmvpe"], data["confidence"],
                             keep=data.get("keep"), silence=data.get("silence"),
-                            start=args.start, stop=args.stop)
+                            start=args.start, stop=args.stop, **extras)
     except (OSError, KeyError, ValueError, BadZipFile, EOFError) as exc:
         parser.error(f"无法读取测音数据，{exc}")
     print(json.dumps(result, allow_nan=False) if args.json else table(result))

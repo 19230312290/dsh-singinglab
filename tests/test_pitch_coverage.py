@@ -12,6 +12,58 @@ import pitch_coverage as coverage
 
 
 class PitchCoverageTest(unittest.TestCase):
+    def test_peak_diagnostics_never_change_scores_even_when_reference_was_excluded(self):
+        args = dict(target=[200]*6, crepe=[150]*6, confidence=[.1]*6,
+                    rmvpe=[200, 201, 310, 243, 200, 200], keep=[1, 0, 1, 1, 1, 1],
+                    start=1, stop=5)
+        base = coverage.report(**args)
+        info = coverage.report(**args, peak=[200, 200, 200, 240, 204, 205], peak_confidence=[.8]*6)
+        self.assertIn("不计分", coverage.table(info))
+        self.assertEqual(info.pop("peak_review"), {
+            "candidates": 4, "excluded_by_keep": [1], "conflict": [2],
+            "corroborated": [1, 3, 4], "both_near_target": [1, 4],
+        })
+        self.assertEqual(info, base)
+        self.assertIsNone(base["all"]["hit_rate"])
+        self.assertEqual(base["all"]["missing_ms"], 40)
+
+    def test_peak_review_requires_real_measurements_and_never_pads_a_hit(self):
+        n = 15
+        data = coverage.report([200]*12+[0, 200, 200], [200]*9+[0, np.inf, 200, 200],
+                               [200]*7+[np.nan, 0]+[200]*6,
+                               [.49, .5, 0, -.1, np.nan, .1, .2, .3, .3, .3, .3, .3, .3, .3],
+                               peak=[200]*5+[np.nan, 200, 200, 200, 200, 200, 0, 200, 200, 200],
+                               peak_confidence=[.5]*6+[1.1]+[1]*(n-7))
+        self.assertEqual(data["peak_review"]["corroborated"], [0])
+        self.assertEqual(data["peak_review"]["candidates"], 1)
+        self.assertEqual(data["all"]["valid"], 1)
+        json.dumps(data, allow_nan=False)
+
+    def test_peak_review_needs_both_arrays_and_checks_alignment(self):
+        for extra in (dict(peak=[220]), dict(peak_confidence=[1]),
+                      dict(peak=[[220]], peak_confidence=[1]), dict(peak=[220], peak_confidence=[1, 1])):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                coverage.report([220], [110], [220], [.2], **extra)
+        info = coverage.report([220]*3, [110]*3, [220]*3, [.1]*3, peak=[220]*2, peak_confidence=[.9])
+        self.assertEqual(info["peak_review"]["corroborated"], [0])
+
+    def test_cli_peak_review_is_opt_in_and_missing_data_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "aligned.npz"
+            args = [sys.executable, "-B", coverage.__file__, str(path), "--json"]
+            fields = dict(target=[220], crepe=[170], rmvpe=[220], confidence=[.1])
+            np.savez(path, **fields)
+            missing = subprocess.run(args + ["--inspect-peaks"], capture_output=True)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn(b"peak", missing.stderr)
+            np.savez(path, **fields, peak=[221], peak_confidence=[.8])
+            raw = path.read_bytes()
+            original = json.loads(subprocess.check_output(args))
+            reviewed = json.loads(subprocess.check_output(args + ["--inspect-peaks"]))
+            self.assertEqual(reviewed.pop("peak_review")["both_near_target"], [0])
+            self.assertEqual(reviewed, original)
+            self.assertEqual(raw, path.read_bytes())
+
     def test_rounding_does_not_hide_one_miss_or_one_hit(self):
         target = np.full(3000, 220.)
         confidence = np.ones(3000)
