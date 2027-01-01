@@ -147,3 +147,94 @@ class PresetsTest(unittest.TestCase):
         self.dest.mkdir()
         with self.assertRaises(FileExistsError):
             studio.export(self.voice, self.dest, data)
+
+
+class BreathSelectionTest(unittest.TestCase):
+    def setUp(self):
+        from scipy.signal import butter, sosfilt
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.src = self.root / "input.wav"
+        self.guide = self.root / "pitch.json"
+        self.out = self.root / "out"
+        self.params = studio.preset()
+        self.params["breath"]["enabled"] = True
+        rate, self.hop = 16000, 160
+        rng = np.random.default_rng(638)
+        x = .21 * np.sin(np.arange(2 * rate) * 2 * np.pi * 187 / rate)
+        for i in (35, 125):
+            a, b = i * self.hop, (i + 28) * self.hop
+            x[a-5*self.hop:b+5*self.hop] = 0
+            event = sosfilt(butter(4, [500, 3700], fs=rate, btype="bandpass", output="sos"), rng.normal(size=b-a))
+            x[a:b] = .018 * event / event.std()
+        sf.write(self.src, x, rate, subtype="FLOAT")
+
+    def test_scan_is_read_only_and_a_single_selection_preserves_all_other_samples(self):
+        original = self.src.read_bytes()
+        scan = studio.scan_breath(self.src)
+        self.assertEqual([self.src], list(self.root.iterdir()))
+        self.assertEqual(len(scan.candidates), 2)
+        info = studio.export(self.src, self.out, self.params, breath_scan=scan, breath_index=1)
+        start, stop = scan.candidates[1]
+        self.assertEqual(info["breath"]["applied"], [{"start": start, "stop": stop}])
+        x = sf.read(self.src)[0]
+        y = sf.read(self.out / "voice.wav")[0]
+        a, b = self.hop * start, self.hop * stop
+        np.testing.assert_array_equal(x[:a], y[:a])
+        np.testing.assert_array_equal(x[b:], y[b:])
+        self.assertLess(np.linalg.norm(y[a:b]), np.linalg.norm(x[a:b]))
+        self.assertFalse(studio.load(self.out / "config.json")["breath"]["enabled"])
+        self.assertTrue(self.params["breath"]["enabled"])
+        automatic = studio.export(self.src, self.root / "all", self.params, breath_scan=scan)
+        self.assertEqual(len(automatic["breath"]["applied"]), 2)
+        self.assertEqual(studio.load(self.root / "all/config.json"), self.params)
+        self.assertEqual(self.src.read_bytes(), original)
+
+    def test_protection_filters_before_selection_and_changed_guide_cannot_publish(self):
+        guide = [190] * 100 + [0] * 100
+        self.guide.write_text(json.dumps(guide))
+        scan = studio.scan_breath(self.src, self.guide)
+        self.assertEqual(len(scan.candidates), 1)
+        self.assertGreater(scan.candidates[0][0], 100)
+        report = studio.export(self.src, self.out, self.params, breath_scan=scan, breath_index=0)
+        self.assertGreater(report["breath"]["guide"]["skipped_frames"], 0)
+        self.assertNotIn("pitch.json", (self.out / "report.json").read_text(encoding="utf-8"))
+        self.assertFalse(studio.portable(self.params, scan, None)["breath"]["enabled"])
+        self.guide.write_text(json.dumps([0] * 200))
+        with self.assertRaisesRegex(ValueError, "音高轨已变化"):
+            studio.export(self.src, self.root / "bad", self.params, breath_scan=scan)
+        self.assertFalse((self.root / "bad").exists())
+
+    def test_invalid_selection_or_replaced_input_does_not_fall_back_to_all(self):
+        scan = studio.scan_breath(self.src)
+        for index in (-1, 2, False, "1"):
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                studio.export(self.src, self.out, self.params, breath_scan=scan, breath_index=index)
+        with self.assertRaises(ValueError):
+            studio.export(self.src, self.out, self.params, breath_index=0)
+        copy = self.root / "same.wav"
+        copy.write_bytes(self.src.read_bytes())
+        with self.assertRaisesRegex(ValueError, "人声文件已变化"):
+            studio.export(copy, self.out, self.params, breath_scan=scan, breath_index=0)
+        x, rate = sf.read(self.src)
+        sf.write(self.src, -x, rate, subtype="FLOAT")
+        with self.assertRaisesRegex(ValueError, "人声文件已变化"):
+            studio.export(self.src, self.out, self.params, breath_scan=scan, breath_index=0)
+        self.assertFalse(self.out.exists())
+        report = studio.export(self.src, self.out, studio.preset(), breath_scan=scan, breath_index=0)
+        self.assertTrue(report["bypass"])
+        self.assertEqual(self.src.read_bytes(), (self.out / "voice.wav").read_bytes())
+
+    def test_invalid_or_fully_protected_guide(self):
+        for bad in ("{", "{}", "[0]", json.dumps([True] * 200), json.dumps([float("nan")] * 200)):
+            self.guide.write_text(bad)
+            with self.assertRaises(ValueError):
+                studio.scan_breath(self.src, self.guide)
+        self.guide.write_text(json.dumps([190] * 200))
+        scan = studio.scan_breath(self.src, self.guide)
+        self.assertEqual(scan.candidates, ())
+        report = studio.export(self.src, self.out, self.params, breath_scan=scan)
+        self.assertTrue(report["bypass"])
+        self.assertEqual(self.src.read_bytes(), (self.out / "voice.wav").read_bytes())

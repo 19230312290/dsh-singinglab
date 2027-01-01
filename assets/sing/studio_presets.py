@@ -1,6 +1,8 @@
 """离线角色预设。处理独立 WAV 副本，不加载声线模型，也不改动歌曲工程。"""
 
 import argparse
+from dataclasses import dataclass
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -86,6 +88,82 @@ def save(path: Path, config):
         f.write(data + "\n")
 
 
+def _digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _read_guide(path):
+    # 10 毫秒一个数值，32 MiB 可容纳数小时，限制误选大音频的读入量。
+    limit = 32 * 1024 * 1024
+    with path.open("rb") as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("音高 JSON 过大，请选择同一段人声导出的音高轨")
+    try:
+        data = json.loads(raw.decode("utf-8-sig"))
+    except (UnicodeError, ValueError, RecursionError) as exc:
+        raise ValueError("需要音高 JSON，每 10 毫秒一个赫兹数值，无音高填 0") from exc
+    if not isinstance(data, list):
+        raise ValueError("音高 JSON 需要一列数值")
+    return data, hashlib.sha256(raw).hexdigest()
+
+
+@dataclass(frozen=True)
+class BreathScan:
+    """只在当前会话使用。预设 JSON 不带本地路径、音高数据或选区。"""
+    voice: Path
+    digest: str
+    candidates: tuple[tuple[int, int], ...]
+    message: str | None
+    guide: Path | None
+    guide_digest: str | None
+
+    def verify(self, voice, snapshot=None):
+        if voice.resolve() != self.voice or _digest(snapshot or voice) != self.digest:
+            raise ValueError("人声文件已变化，请重新扫描换气")
+
+    def options(self, index):
+        args = {}
+        if self.guide is not None:
+            data, digest = _read_guide(self.guide)
+            if digest != self.guide_digest:
+                raise ValueError("音高轨已变化，请重新扫描换气")
+            args["pitch_guide"] = data
+        if index is not None:
+            if type(index) is not int or not 0 <= index < len(self.candidates):
+                raise ValueError("请重新选择一处换气")
+            args["selection"] = self.candidates[index]
+        return args
+
+
+def scan_breath(voice: Path, guide: Path | None = None):
+    """扫描只读原件。沿用呼吸处理模块的检测和音高保护规则。"""
+    voice = voice.resolve()
+    digest = _digest(voice)
+    with sf.SoundFile(voice) as src:
+        candidates, message = offline_breath._scan(src)
+        frames = len(src) // (src.samplerate // 100)
+    if _digest(voice) != digest:
+        raise ValueError("扫描期间人声发生变化，请重新扫描换气")
+    guide_digest = None
+    if guide is not None:
+        guide = guide.resolve()
+        data, guide_digest = _read_guide(guide)
+        candidates, details = offline_breath._protect(candidates, data, frames)
+        if not candidates and details["skipped_frames"]:
+            message = "音高保护已排除全部候选，保留原声"
+    return BreathScan(voice, digest, tuple((c["start"], c["stop"]) for c in candidates),
+                      message, guide, guide_digest)
+
+
+def portable(config, scan, index):
+    """单处或保护轨不随预设迁移，避免重用时无意变成整段处理。"""
+    if index is not None or (scan is not None and scan.guide is not None):
+        return dict(config, breath=dict(config["breath"], enabled=False))
+    return config
+
+
 def _duplicate(a, b):
     """只比较解码后的采样，文件名、标签和单声道复制成双声道不影响判断。"""
     with sf.SoundFile(a) as left, sf.SoundFile(b) as right:
@@ -110,7 +188,8 @@ def _padded(source, target, frames):
     return target
 
 
-def export(voice: Path, destination: Path, config, *, reference=None, backing=None):
+def export(voice: Path, destination: Path, config, *, reference=None, backing=None,
+           breath_scan: BreathScan | None = None, breath_index: int | None = None):
     """按固定顺序处理。只有原始分轨时间一致，才允许在末尾延长混响。"""
     start = time.perf_counter()
     settings = _validate(config)
@@ -127,7 +206,7 @@ def export(voice: Path, destination: Path, config, *, reference=None, backing=No
         work = Path(tmp)
         result = work / "result"
         result.mkdir()
-        save(result / "config.json", settings)
+        save(result / "config.json", portable(settings, breath_scan, breath_index))
         current = shutil.copyfile(voice, work / "original.wav")
         original = offline_mix.inspect(current)
         if mixed:
@@ -148,7 +227,14 @@ def export(voice: Path, destination: Path, config, *, reference=None, backing=No
             if not settings[key]["enabled"]:
                 continue
             stage = work / key
-            step = module.export(current, stage, **settings[key])
+            options = {}
+            if key == "breath":
+                if breath_scan is None and breath_index is not None:
+                    raise ValueError("请先扫描换气，再选择一处")
+                if breath_scan is not None:
+                    breath_scan.verify(voice, current)
+                    options = breath_scan.options(breath_index)
+            step = module.export(current, stage, **settings[key], **options)
             report[key] = step
             applied = bool(step["applied"]) if key == "breath" else not step["bypass"]
             if key == "compressor" and not (

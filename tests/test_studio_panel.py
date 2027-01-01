@@ -94,6 +94,23 @@ class PanelTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "错位"):
             panel.render(self.engine, self.paths, True, self.settings)
 
+    def test_selected_breath_is_forwarded_separately_from_the_portable_settings(self):
+        scan = object()
+        self.engine.export.side_effect = ValueError("音高轨已变化")
+        with self.assertRaisesRegex(ValueError, "音高轨已变化"):
+            panel.render(self.engine, self.paths, False, self.settings, scan, 0)
+        call = self.engine.export.call_args
+        self.assertIs(call.kwargs["breath_scan"], scan)
+        self.assertEqual(call.kwargs["breath_index"], 0)
+        self.assertEqual(set(call.args[2]["breath"]), {"enabled", "reduction_db"})
+
+    def test_switching_voice_discards_protection_selection_and_switch(self):
+        model = Mock(scan_result=object(), switches={"breath": Mock()})
+        panel.Panel.clear_scan(model)
+        model.show_scan.assert_called_once_with(None)
+        model.switches["breath"].set.assert_called_once_with(False)
+        model.stop.assert_called_once()
+
     def test_breath_time_and_counts_use_ten_ms_units(self):
         info = panel.describe(dict(bypass=False, breath=dict(candidates=[{}, {}], applied=[dict(start=12, stop=48)])))
         self.assertIn("0.12–0.48", info)

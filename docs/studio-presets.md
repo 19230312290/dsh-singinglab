@@ -28,7 +28,7 @@ python assets/sing/studio_presets.py voice.wav take2 --config take1/config.json
 
 ## 开关和伴奏
 
-多个效果按换气 `breath`、均衡 `eq`、动态压缩 `compressor`、混响 `reverb` 的顺序处理。启用换气会处理全部候选。要限定一处或提供保护音高轨，请先用[独立呼吸工具](offline-breath.md)处理，再关掉预设里的换气。
+多个效果按换气 `breath`、均衡 `eq`、动态压缩 `compressor`、混响 `reverb` 的顺序处理。命令行启用换气会处理全部候选。只想减轻一口气，或想用同次演唱的音高轨保护字音，可以在[调音台](studio-panel.md#只减轻一口气)里扫描、试听并选择。单处或带保护的呼吸设置不会自动应用到下首歌，另存的预设会关闭呼吸并保留减轻量。
 
 ```powershell
 python assets/sing/studio_presets.py voice.wav take3 --role hk --enable eq reverb --reference before.wav --backing backing.wav
