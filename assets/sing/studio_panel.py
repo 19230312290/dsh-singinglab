@@ -73,7 +73,7 @@ def input_file(name, label):
     return path
 
 
-def render(engine, paths, mixed, settings):
+def render(engine, paths, mixed, settings, scan=None, index=None):
     """在工作线程使用本次点击时的快照。引擎负责校验采样、对齐和安全写入。"""
     voice = input_file(paths["voice"], "人声")
     reference, backing = None, None
@@ -83,7 +83,8 @@ def render(engine, paths, mixed, settings):
         if len({p.resolve() for p in (voice, reference, backing)}) != 3:
             raise ValueError("请分别选择人声、原混音和伴奏，不能重复使用同一个文件")
     target = new_destination(paths["parent"])
-    report = engine.export(voice, target, copy.deepcopy(settings), reference=reference, backing=backing)
+    options = {} if scan is None and index is None else {"breath_scan": scan, "breath_index": index}
+    report = engine.export(voice, target, copy.deepcopy(settings), reference=reference, backing=backing, **options)
     expected = "mix.wav" if mixed else "voice.wav"
     if report["output"] != expected or not (target / expected).is_file():
         raise ValueError("未找到预期的导出文件，请检查结果目录")
@@ -101,14 +102,14 @@ def describe(report):
     return text
 
 
-def preview(path, start, stop):
-    """只解码请求的 15 秒。退出或切换时停止当前片段，不操作系统音量。"""
+def preview(path, start, stop, seconds=15):
+    """只解码请求的片段。退出或切换时停止当前片段，不操作系统音量。"""
     import winsound
 
     with tempfile.TemporaryDirectory(prefix="singinglab-listen-") as folder:
         wav = Path(folder) / "clip.wav"
         cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-ss", str(start), "-i", str(path),
-               "-t", "15", "-vn", "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", str(wav)]
+               "-t", str(seconds), "-vn", "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", str(wav)]
         with subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
             while proc.poll() is None:
@@ -233,6 +234,8 @@ class Panel:
                 row=1, column=0, sticky="w", columnspan=4, pady=(0, px(5)))
             for pos, field in enumerate(fields, 2):
                 self.control(card, pos, *field)
+            if name == "breath":
+                self.breath_controls(card, ttk)
 
         listen = self.card(body)
         self.label(listen, "3   对比上次导出", 12, bold=True).pack(anchor="w")
@@ -322,6 +325,100 @@ class Panel:
         bar.configure(variable=slider)
         value.trace_add("write", sync)
 
+    def breath_controls(self, card, ttk):
+        px = self.px
+        self.scan_result = None
+        tools = self.tk.Frame(card, bg="white")
+        tools.grid(row=3, column=0, columnspan=4, sticky="ew", pady=(px(6), px(4)))
+        self.button(tools, "扫描换气", self.scan_breath).pack(side="left")
+        self.button(tools, "音高保护…", self.choose_guide).pack(side="left", padx=px(4))
+        self.remove_guide = self.button(tools, "移除保护", self.clear_scan)
+        self.remove_guide.pack(side="left")
+        row = self.tk.Frame(card, bg="white")
+        row.grid(row=4, column=0, columnspan=4, sticky="ew")
+        self.scope = ttk.Combobox(row, state="readonly", width=12)
+        self.scope.pack(side="left", fill="x", expand=True)
+        self.scope.bind("<<ComboboxSelected>>", self.select_breath)
+        self.scope.bind("<MouseWheel>", self.wheel)
+        self.listen_one = self.button(row, "听这处", self.hear_breath)
+        self.listen_one.pack(side="left", padx=px(4))
+        self.button(row, "停止", self.stop).pack(side="left")
+        self.breath_hint = self.label(card, "", 9, MUTED, wraplength=px(340), justify="left")
+        self.breath_hint.grid(row=5, column=0, columnspan=4, sticky="w", pady=(px(5), 0))
+        self.paths["voice"].trace_add("write", self.clear_scan)
+        self.show_scan(None)
+
+    def breath_index(self):
+        pos = self.scope.current()
+        return pos - 1 if pos > 0 else None
+
+    def show_scan(self, result):
+        self.scan_result = result
+        values = ["整段 · 全部候选"]
+        if result:
+            values += [f"仅第 {i} 处 · {a/100:.2f}–{b/100:.2f} 秒"
+                       for i, (a, b) in enumerate(result.candidates, 1)]
+        self.scope.configure(values=values)
+        self.scope.current(0)
+        self.update_scope()
+
+    def select_breath(self, _):
+        self.stop()
+        self.update_scope()
+        index = self.breath_index()
+        if index is not None:
+            start = max(0., self.scan_result.candidates[index][0] / 100 - 1.5)
+            self.offset.set(f"{start:.2f}")
+
+    def update_scope(self):
+        scan = self.scan_result
+        chosen = self.breath_index() is not None
+        self.scope.configure(state="disabled" if self.busy or not scan or not scan.candidates else "readonly")
+        self.listen_one.configure(state="normal" if chosen and not self.busy else "disabled")
+        self.remove_guide.configure(state="normal" if scan and scan.guide and not self.busy else "disabled")
+        if not scan:
+            tip = "只调一处？先扫描，再从列表里选。音高保护需同一次演唱的 JSON。"
+        else:
+            tip = scan.message or f"找到 {len(scan.candidates)} 处。勾选「呼吸」后才会处理。"
+            if scan.guide:
+                tip += f" 音高保护已开 · {scan.guide.name}"
+            if scan.guide or chosen:
+                tip += " 选区和保护仅限本首，另存预设时呼吸关闭。"
+        self.breath_hint.configure(text=tip)
+
+    def clear_scan(self, *_):
+        if self.scan_result is not None:
+            self.stop()
+            self.switches["breath"].set(False)
+            self.show_scan(None)
+            self.summary()
+            self.status.set("已清除上次扫描和音高保护，呼吸已关闭。")
+
+    def choose_guide(self):
+        if not self.paths["voice"].get().strip():
+            self.alert("请先选择人声，再选同一次演唱、起点相同的音高 JSON")
+            return
+        file = self.dialog.askopenfilename(parent=self.root, title="选择同一次演唱、同起点的音高 JSON",
+                                           filetypes=[("JSON", "*.json")])
+        if file:
+            self.scan_breath(Path(file))
+
+    def scan_breath(self, guide=None):
+        source = self.paths["voice"].get().strip()
+        if guide is None and self.scan_result is not None:
+            guide = self.scan_result.guide
+        self.clear_scan()
+        self.switches["breath"].set(False)
+        self.summary()
+        self.task("scan", lambda: (source, self.engine.scan_breath(input_file(source, "人声"), guide)))
+
+    def hear_breath(self):
+        scan, index = self.scan_result, self.breath_index()
+        if scan is not None and index is not None:
+            start = max(0., scan.candidates[index][0] / 100 - 1.5)
+            self.offset.set(f"{start:.2f}")
+            self.play_clip(Path(self.paths["voice"].get().strip()), start, "人声换气", scan)
+
     def resize(self, width, frame_id):
         self.canvas.itemconfigure(frame_id, width=width)
         self.notice.configure(wraplength=max(100, width - self.px(34)))
@@ -393,6 +490,7 @@ class Panel:
         for item in self.controls:
             item.configure(state="disabled" if value else "normal")
         self.role.configure(state="disabled" if value else "readonly")
+        self.update_scope()
         if not self.previous:
             for button in (self.original, self.processed, self.open_result):
                 button.configure(state="disabled")
@@ -403,7 +501,8 @@ class Panel:
         self.stop()
         self.set_busy(True)
         self.notice.configure(fg=MUTED)
-        self.status.set("正在检查文件并导出，请稍候…" if kind == "render" else "正在读取或保存预设…")
+        self.status.set({"render": "正在检查文件并导出，请稍候…", "scan": "正在只读扫描人声，未开启效果…"}
+                        .get(kind, "正在读取或保存预设…"))
 
         def worker():
             try:
@@ -420,8 +519,8 @@ class Panel:
 
     def save(self):
         try:
-            settings = self.config()
-            path = self.dialog.asksaveasfilename(parent=self.root, title="另存为新预设，保留各项开关",
+            settings = self.engine.portable(self.config(), self.scan_result, self.breath_index())
+            path = self.dialog.asksaveasfilename(parent=self.root, title="另存为新预设，不带选区和音高轨",
                                                  defaultextension=".json", filetypes=[("JSON", "*.json")],
                                                  confirmoverwrite=False)
             if path:
@@ -437,7 +536,8 @@ class Panel:
             return
         paths = {k: v.get().strip() for k, v in self.paths.items()}
         mixed = self.mixed.get()
-        self.task("render", lambda: render(self.engine, paths, mixed, settings))
+        scan, index = self.scan_result, self.breath_index()
+        self.task("render", lambda: render(self.engine, paths, mixed, settings, scan, index))
 
     def poll(self):
         while not self.events.empty():
@@ -448,7 +548,7 @@ class Panel:
                     if kind == "error":
                         self.alert(value)
                     else:
-                        self.status.set("试听结束。可以从同一起点切换 A 或 B。")
+                        self.status.set("试听结束。")
                 continue
             if self.closing:
                 self.root.destroy()
@@ -456,11 +556,18 @@ class Panel:
             self.set_busy(False)
             if kind == "error":
                 self.alert(value)
+            elif kind == "scan":
+                source, scan = value
+                if self.paths["voice"].get().strip() != source:
+                    self.status.set("人声已切换，请重新扫描换气。")
+                    continue
+                self.show_scan(scan)
+                self.status.set(scan.message or f"找到 {len(scan.candidates)} 处换气。请选择范围，再勾选「呼吸」。")
             elif kind == "load":
                 self.apply(value)
                 self.status.set("预设已导入。请检查各项开关，再导出试听。")
             elif kind == "save":
-                self.status.set("已保存预设。临时关闭状态不会写入预设。")
+                self.status.set("已保存预设。选区、音高轨和临时关闭状态只用于当前窗口。")
             elif kind == "render":
                 self.previous = value[:2]
                 self.set_busy(False)
@@ -475,17 +582,24 @@ class Panel:
         except ValueError as exc:
             self.alert(exc)
             return
+        self.play_clip(self.previous[index], start, "AB"[index])
+
+    def play_clip(self, path, start, title, scan=None):
         self.stop()
-        path = self.previous[index]
         token = self.cancel = threading.Event()
         self.notice.configure(fg=ACCENT)
-        self.status.set(f"正在准备或播放 {'AB'[index]}，从 {start:g} 秒起，最多 15 秒。")
+        self.status.set(f"正在准备或播放 {title}，从 {start:g} 秒起，最多 {4 if scan else 15} 秒。")
 
         def play():
             try:
                 with self.audio_lock:
+                    if scan is not None and not token.is_set():
+                        scan.verify(path)
                     if not token.is_set():
-                        preview(path, start, token)
+                        if scan is None:
+                            preview(path, start, token)
+                        else:
+                            preview(path, start, token, seconds=4)
                 self.events.put(("done", None, token))
             except Exception as exc:
                 self.events.put(("error", str(exc), token))
