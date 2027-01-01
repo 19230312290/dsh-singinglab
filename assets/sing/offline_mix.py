@@ -23,10 +23,13 @@ class Settings:
     voice_db: float = 0
     backing_db: float = 0
     ceiling_dbtp: float = -1.5
+    require_alignment: bool = False
 
     def __post_init__(self):
         if type(self.enabled) is not bool:
             raise ValueError("enabled 必须是 true 或 false")
+        if type(self.require_alignment) is not bool:
+            raise ValueError("require_alignment 必须是 true 或 false")
         for key, low, high in (("voice_db", -60, 24), ("backing_db", -60, 24), ("ceiling_dbtp", -24, -0.1)):
             value = getattr(self, key)
             if type(value) not in (float, int) or not low <= value <= high:
@@ -98,6 +101,15 @@ def render(folder: Path, settings: Settings) -> dict:
         raise ValueError("采样率不同，请先把三份 WAV 转为相同采样率")
     if len({m["frames"] for m in inputs.values()}) != 1:
         raise ValueError("时长不同，请先对齐三份 WAV。没有截断或补零")
+    if __package__:
+        from .track_alignment import check, describe
+    else:
+        from track_alignment import check, describe
+    alignment = check(before, voice, backing)
+    if alignment["status"] in ("shifted", "inconsistent") or (
+        settings.require_alignment and alignment["status"] == "uncertain"
+    ):
+        raise ValueError(describe(alignment) + "。未移动音轨或导出混音")
     raw, output = folder / "sum.wav", folder / "mix.wav"
     sum_tracks(voice, backing, raw, settings)
     summed = measure(raw)
@@ -115,7 +127,7 @@ def render(folder: Path, settings: Settings) -> dict:
         after["dbtp"] > settings.ceiling_dbtp or after["sample_peak"] > 10 ** (settings.ceiling_dbtp / 20)
     ):
         raise RuntimeError("导出长度或峰值检查未通过")
-    return dict(before=measure(before), voice=inputs["voice.wav"], backing=inputs["backing.wav"],
+    return dict(before=measure(before), voice=inputs["voice.wav"], backing=inputs["backing.wav"], alignment=alignment,
                 unprotected=summed, trim_db=trim_db, after=after)
 
 
@@ -153,6 +165,7 @@ def main():
     parser.add_argument("--backing", type=Path, help="已对齐的伴奏 WAV")
     parser.add_argument("--config", type=Path, help="读取之前导出的 config.json，默认关闭")
     parser.add_argument("--enable", action="store_true", help="启用独立增益和峰值保护")
+    parser.add_argument("--require-alignment", action="store_true", help="无法可靠确认对齐时也停止导出")
     parser.add_argument("--voice-db", type=float)
     parser.add_argument("--backing-db", type=float)
     parser.add_argument("--ceiling-dbtp", type=float)
@@ -160,14 +173,20 @@ def main():
     levels = {k: v for k, v in vars(args).items() if k in ("voice_db", "backing_db", "ceiling_dbtp") and v is not None}
     try:
         if args.config:
-            if args.enable or levels:
+            if args.enable or levels or args.require_alignment:
                 parser.error("--config 与手动参数只能选一种")
             settings = Settings(**json.loads(args.config.read_text(encoding="utf-8-sig")))
         else:
-            if levels and not args.enable:
+            if (levels or args.require_alignment) and not args.enable:
                 parser.error("调整增益或峰值需要加 --enable")
-            settings = Settings(enabled=args.enable, **levels)
-        export(args.reference, args.destination, settings, voice=args.voice, backing=args.backing)
+            settings = Settings(enabled=args.enable, require_alignment=args.require_alignment, **levels)
+        result = export(args.reference, args.destination, settings, voice=args.voice, backing=args.backing)
+        if settings.enabled:
+            if __package__:
+                from .track_alignment import describe
+            else:
+                from track_alignment import describe
+            print(describe(result["alignment"]))
     except (OSError, RuntimeError, ValueError, TypeError) as exc:
         parser.error(f"导出失败，原文件未改动。{exc}")
     print("已混音" if settings.enabled else "原样复制，混音已关闭", args.destination / "mix.wav")
