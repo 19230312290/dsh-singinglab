@@ -188,6 +188,7 @@ describe('safe persistence', () => {
     const lib = new Library([first, last], ids);
     const [{ id }] = await lib.list();
     await lib.rememberLocalId(id, folder);
+    expect((await lib.list()).map(s => s.id)).toEqual([id]);
     // Keep the exact old inode without depending on how quickly a filesystem recycles it.
     await rename(file, join(copy, 'song.json'));
     await writeFile(file, '{"title":"原件","keyShift":2}');
@@ -205,6 +206,14 @@ describe('safe persistence', () => {
       expect(await hidden.dirOf(id)).toBeNull();
       expect((await hidden.list()).map(s => s.id)).toEqual([other.id]);
     }
+    // An unavailable root must not transfer a favorite or a saved edit to the copy.
+    const offline = new Library([first], ids);
+    expect(await offline.audioPath(id)).toBeNull();
+    const [remaining] = await offline.list();
+    expect(remaining.id).toMatch(/^copy-/);
+    expect(await offline.dirOf(remaining.id)).toBe(copy);
+    offline.setDirs([first, last]);
+    expect(await offline.dirOf(id)).toBe(original);
   });
 
   it('refuses to start an in-place save when the local identity cannot be recorded', async () => {

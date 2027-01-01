@@ -174,6 +174,10 @@ export class Library {
   private async pinnedId(dir: string) {
     if (!this.identities) return;
     const file = await this.identityFile(dir);
+    return this.readPin(file);
+  }
+
+  private async readPin(file: string) {
     const info = await lstat(file).catch((err: NodeJS.ErrnoException) => {
       if (err.code !== 'ENOENT') throw err;
     });
@@ -182,6 +186,20 @@ export class Library {
     const id = await readFile(file, 'utf8');
     if (!legacyId.test(id)) throw new Error('歌曲编号记录异常');
     return id;
+  }
+
+  // 离线歌库的绑定也要预留。读取失败的记录不能用文件名猜出旧编号。
+  private async pins() {
+    const pins = new Map<string, string>();
+    const root = this.identities;
+    if (!root || !(await lstat(root).catch(() => null))?.isDirectory()) return pins;
+    const files = await readdir(root, { withFileTypes: true }).catch(() => []);
+    for (const file of files) {
+      if (!file.isFile() || !/^[0-9a-f]{20}\.id$/.test(file.name)) continue;
+      const id = await this.readPin(join(root, file.name)).catch(() => undefined);
+      if (id) pins.set(file.name, id);
+    }
+    return pins;
   }
 
   async rememberLocalId(id: string, dir: string) {
@@ -198,6 +216,7 @@ export class Library {
     try {
       await writeFile(tmp, id, { flag: 'wx', flush: true });
       await rename(tmp, file);
+      this.byDir.delete(dir);
     } finally { await rm(tmp, { force: true }).catch(() => {}); }
   }
 
@@ -207,7 +226,7 @@ export class Library {
     this.byDir.clear();
   }
 
-  private async read(dir: string): Promise<Entry | null> {
+  private async read(dir: string, pins?: ReadonlyMap<string, string>): Promise<Entry | null> {
     try {
       const file = join(dir, 'song.json');
       const [st, folder] = await Promise.all([lstat(file), lstat(dir, { bigint: true })]);
@@ -217,7 +236,9 @@ export class Library {
       const identity = [folder.dev, folder.ino || dir, folder.birthtimeNs].join(':');
       const stamp = [identity, st.ino, st.mtimeMs, st.ctimeMs, st.size, audio].join(':');
       const cached = this.byDir.get(dir);
-      if (cached?.stamp === stamp && cached.song.audioReady) return cached;
+      const binding = pins?.get(hash(identity) + '.id');
+      if (cached?.stamp === stamp && cached.song.audioReady &&
+          (!pins || binding === (cached.pinned ? cached.song.id : undefined))) return cached;
       const data = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
       const ref = parseVideoRef(String(data.source ?? ''));
       const name = basename(dir);
@@ -225,7 +246,8 @@ export class Library {
         : typeof data.localOrigin === 'string' && validId(data.localOrigin) && typeof data.voiceId === 'string' &&
             data.versionId === localVersionId(data.localOrigin, data.voiceId) ? String(data.versionId)
         : undefined;
-      const pinned = stored === undefined ? await this.pinnedId(dir).catch(() => undefined) : undefined;
+      const pinned = stored === undefined
+        ? (pins ? binding : await this.pinnedId(dir).catch(() => undefined)) : undefined;
       const id = stored ?? pinned ?? (validId(name) ? name : 'local-' + hash(String(st.ino || dir)));
       const song = summarize(id, { ...data, ...await voiceInfo(dir, data) }, st.mtimeMs);
       const fileInfo = await lstat(audio);
@@ -243,18 +265,18 @@ export class Library {
     const dirs = this.dirs;
     const byId = new Map<string, Entry>();
     const byDir = new Map<string, Entry>();
-    const reserved = new Set<string>();
+    const pins = await this.pins();
+    const reserved = new Set(pins.values());
     for (const root of new Set(dirs)) {
       const children = await readdir(root, { withFileTypes: true }).catch(() => []);
       const entries = await Promise.all(children
         .filter((f) => f.isDirectory() && !f.name.startsWith('.'))
-        .map((f) => this.read(join(root, f.name))));
+        .map((f) => this.read(join(root, f.name), pins)));
       // 同源副本不覆盖原目录；根目录按配置顺序优先。
       const rank = (e: Entry) => Number(basename(e.dir) !== e.song.id);
       for (const e of entries.filter((v): v is Entry => !!v).sort((a, b) => rank(a) - rank(b) || a.dir.localeCompare(b.dir))) {
         if (byDir.has(e.dir)) continue;
         byDir.set(e.dir, e);
-        if (e.pinned) reserved.add(e.song.id);
       }
     }
     // 原子替换后文件号可能立即被副本复用。先跨所有歌库为已绑定的原目录保留编号。
