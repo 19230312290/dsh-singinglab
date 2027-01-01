@@ -110,6 +110,16 @@ def render(folder: Path, settings: Settings) -> dict:
         settings.require_alignment and alignment["status"] == "uncertain"
     ):
         raise ValueError(describe(alignment) + "。未移动音轨或导出混音")
+    final = _write_mix(folder, voice, backing, settings)
+    return dict(before=measure(before), voice=inputs["voice.wav"], backing=inputs["backing.wav"],
+                alignment=alignment, **final)
+
+
+def _write_mix(folder: Path, voice: Path, backing: Path, settings: Settings) -> dict:
+    """仅用于已检查时间对齐的内部副本，混响返回可能已延长并补齐伴奏末尾。"""
+    v, b = sf.info(voice), sf.info(backing)
+    if v.frames != b.frames or v.samplerate != b.samplerate:
+        raise ValueError("混音前的最终分轨长度或采样率不一致")
     raw, output = folder / "sum.wav", folder / "mix.wav"
     sum_tracks(voice, backing, raw, settings)
     summed = measure(raw)
@@ -123,12 +133,11 @@ def render(folder: Path, settings: Settings) -> dict:
             dest.write(block * 10 ** (trim_db / 20))
     raw.unlink()
     after = measure(output)
-    if after["frames"] != inputs["voice.wav"]["frames"] or after["full_scale_samples"] or (
+    if after["frames"] != v.frames or after["full_scale_samples"] or (
         after["dbtp"] > settings.ceiling_dbtp or after["sample_peak"] > 10 ** (settings.ceiling_dbtp / 20)
     ):
         raise RuntimeError("导出长度或峰值检查未通过")
-    return dict(before=measure(before), voice=inputs["voice.wav"], backing=inputs["backing.wav"], alignment=alignment,
-                unprotected=summed, trim_db=trim_db, after=after)
+    return dict(unprotected=summed, trim_db=trim_db, after=after)
 
 
 def export(reference: Path, destination: Path, settings: Settings = Settings(), *,
