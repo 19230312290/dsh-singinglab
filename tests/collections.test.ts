@@ -177,6 +177,45 @@ describe('safe persistence', () => {
     expect(await new Library([root], ids).dirOf(legacy)).toBe(renamed);
   });
 
+  it('reserves the pinned legacy ID across roots when a copy reuses the old metadata file number', async () => {
+    const first = join(dir, 'first'), last = join(dir, 'last'), ids = join(dir, 'identities');
+    const folder = join(last, '99 原件'), copy = join(first, '00 副本');
+    await mkdir(folder, { recursive: true });
+    await mkdir(copy, { recursive: true });
+    const file = join(folder, 'song.json');
+    await writeFile(file, '{"title":"旧版"}');
+    await writeFile(join(folder, 'mix.mp3'), 'original');
+    const lib = new Library([first, last], ids);
+    const [{ id }] = await lib.list();
+    await lib.rememberLocalId(id, folder);
+    expect((await lib.list()).map(s => s.id)).toEqual([id]);
+    // Keep the exact old inode without depending on how quickly a filesystem recycles it.
+    await rename(file, join(copy, 'song.json'));
+    await writeFile(file, '{"title":"原件","keyShift":2}');
+    await writeFile(join(copy, 'mix.mp3'), 'copy');
+    const original = join(last, '98 改名后');
+    await rename(folder, original);
+    for (const roots of [[first, last], [last, first]]) {
+      const reopened = new Library(roots, ids);
+      expect(await reopened.dirOf(id)).toBe(original);
+      expect(await reopened.detail(id)).toMatchObject({ title: '原件', keyShift: 2 });
+      const other = (await reopened.list()).find(s => s.id !== id)!;
+      expect(other.id).toMatch(/^copy-/);
+      expect(await reopened.dirOf(other.id)).toBe(copy);
+      const hidden = new Library(roots, ids, key => key === id);
+      expect(await hidden.dirOf(id)).toBeNull();
+      expect((await hidden.list()).map(s => s.id)).toEqual([other.id]);
+    }
+    // An unavailable root must not transfer a favorite or a saved edit to the copy.
+    const offline = new Library([first], ids);
+    expect(await offline.audioPath(id)).toBeNull();
+    const [remaining] = await offline.list();
+    expect(remaining.id).toMatch(/^copy-/);
+    expect(await offline.dirOf(remaining.id)).toBe(copy);
+    offline.setDirs([first, last]);
+    expect(await offline.dirOf(id)).toBe(original);
+  });
+
   it('refuses to start an in-place save when the local identity cannot be recorded', async () => {
     const root = join(dir, 'songs'), folder = join(root, '测试 歌曲'), ids = join(dir, 'local-identities');
     await mkdir(folder, { recursive: true });
