@@ -80,7 +80,13 @@ class DeessTest(unittest.TestCase):
         self.assertGreater(np.linalg.norm(y[16400:18800]), .65 * np.linalg.norm(x[16400:18800]))
         cfg = json.loads((result / "report.json").read_text())
         self.export("重放", cfg["selection"])
-        self.assertEqual((result / "voice.wav").read_bytes(), (self.root / "重放/voice.wav").read_bytes())
+        # 浮点 WAV 的 PEAK 块可能带写入时间。重放比对原精度的采样，旁路仍要求整份文件一致。
+        replay = self.root / "重放"
+        samples, replay_rate = sf.read(replay / "voice.wav")
+        self.assertEqual(replay_rate, rate)
+        self.assertEqual(sf.info(replay / "voice.wav").subtype, "DOUBLE")
+        np.testing.assert_array_equal(samples, y)
+        self.assertEqual(json.loads((replay / "report.json").read_text()), cfg)
         self.assertEqual(before, [file.read_bytes() for file in (self.v, self.r, self.p)])
 
     def test_different_rates_and_pcm_formats_preserve_other_samples(self):
