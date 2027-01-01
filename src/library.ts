@@ -152,6 +152,7 @@ interface Entry {
   audio: string;
   stamp: string;
   record: string;
+  pinned: boolean;
   song: SongDetail;
 }
 
@@ -220,17 +221,19 @@ export class Library {
       const data = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
       const ref = parseVideoRef(String(data.source ?? ''));
       const name = basename(dir);
-      const id = ref ? storedSongId(ref.bvid, songPage(name, ref.bvid, ref.page), data)
+      const stored = ref ? storedSongId(ref.bvid, songPage(name, ref.bvid, ref.page), data)
         : typeof data.localOrigin === 'string' && validId(data.localOrigin) && typeof data.voiceId === 'string' &&
             data.versionId === localVersionId(data.localOrigin, data.voiceId) ? String(data.versionId)
-        : (await this.pinnedId(dir).catch(() => undefined)) ?? (validId(name) ? name : 'local-' + hash(String(st.ino || dir)));
+        : undefined;
+      const pinned = stored === undefined ? await this.pinnedId(dir).catch(() => undefined) : undefined;
+      const id = stored ?? pinned ?? (validId(name) ? name : 'local-' + hash(String(st.ino || dir)));
       const song = summarize(id, { ...data, ...await voiceInfo(dir, data) }, st.mtimeMs);
       const fileInfo = await lstat(audio);
       if (!fileInfo.isFile()) return null;
       song.audioReady = fileInfo.size > 0;
       song.trashStamp = createHash('sha256').update(JSON.stringify([identity, sourceKey(song), song.voiceId, song.source])).digest('hex');
       song.alias = [name, basename(audio).slice(0, -4)].filter((s) => s !== id && s.toLowerCase() !== 'mix').join(' ');
-      return { dir, audio, stamp, record: st.ino ? st.dev + ':' + st.ino : '', song };
+      return { dir, audio, stamp, record: st.ino ? st.dev + ':' + st.ino : '', pinned: !!pinned, song };
     } catch {
       return null;
     }
@@ -240,6 +243,7 @@ export class Library {
     const dirs = this.dirs;
     const byId = new Map<string, Entry>();
     const byDir = new Map<string, Entry>();
+    const reserved = new Set<string>();
     for (const root of new Set(dirs)) {
       const children = await readdir(root, { withFileTypes: true }).catch(() => []);
       const entries = await Promise.all(children
@@ -250,9 +254,13 @@ export class Library {
       for (const e of entries.filter((v): v is Entry => !!v).sort((a, b) => rank(a) - rank(b) || a.dir.localeCompare(b.dir))) {
         if (byDir.has(e.dir)) continue;
         byDir.set(e.dir, e);
-        const id = byId.has(e.song.id) ? 'copy-' + hash(e.dir) : e.song.id;
-        byId.set(id, e);
+        if (e.pinned) reserved.add(e.song.id);
       }
+    }
+    // 原子替换后文件号可能立即被副本复用。先跨所有歌库为已绑定的原目录保留编号。
+    for (const e of byDir.values()) {
+      const duplicate = byId.has(e.song.id) || (!e.pinned && reserved.has(e.song.id));
+      byId.set(duplicate ? 'copy-' + hash(e.dir) : e.song.id, e);
     }
     // Reserve duplicate IDs before filtering, so a hidden original never promotes a copy.
     for (const [id, entry] of byId) if (this.hidden(id, entry.song.trashStamp)) byId.delete(id);
