@@ -98,7 +98,21 @@ class Player:
         return int(self._cmd("status @device position"))
 
     def pause(self):
-        self._cmd("pause @device")
+        try:
+            self._cmd("pause @device")
+        except OSError as error:
+            # The device can reach the selected end before the next UI poll.
+            # MCI rejects pause on a stopped wave. Do not hide a device fault
+            # or a stop at an unexpected position.
+            try:
+                ended = (self.playing and self._cmd("status @device mode") == "stopped"
+                         and self._cmd("status @device position") == str(self.end))
+            except OSError:
+                raise error from None
+            if not ended:
+                raise
+            self.playing = False
+            return self.end
         self.playing = False
         return int(self._cmd("status @device position"))
 

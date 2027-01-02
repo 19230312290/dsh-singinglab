@@ -94,6 +94,38 @@ class TimelineTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             player.play("a.wav", 200, 200)
 
+    def test_pause_when_device_just_finished_selected_line(self):
+        player = transport.Player()
+        player._cmd = Mock(return_value="")
+        player.play("a.wav", 60000, 64190)
+        player._cmd.side_effect = [OSError("invalid command sequence"), "stopped", "64190"]
+        self.assertEqual(player.pause(), 64190)
+        self.assertFalse(player.playing)
+        self.assertEqual([c.args[0] for c in player._cmd.call_args_list[-3:]], [
+            "pause @device", "status @device mode", "status @device position"])
+        # The next loop or resume can use the existing device without stopping it again.
+        player._cmd = Mock(return_value="")
+        player.play("a.wav", 60000, 64190)
+        player._cmd.assert_called_once_with("play @device from 60000 to 64190")
+
+    def test_pause_never_treats_unexpected_device_errors_as_completion(self):
+        for replies in (["playing"], ["stopped", "64000"], ["stopped", ""],
+                        [OSError("device unavailable")], ["stopped", OSError("position unavailable")]):
+            with self.subTest(replies=replies):
+                player = transport.Player()
+                player._cmd = Mock(return_value="")
+                player.play("a.wav", 60000, 64190)
+                failure = OSError("cannot pause")
+                player._cmd.side_effect = [failure, *replies]
+                with self.assertRaises(OSError) as raised:
+                    player.pause()
+                self.assertIs(raised.exception, failure)
+        idle = transport.Player()
+        idle._cmd = Mock(side_effect=OSError("not open"))
+        with self.assertRaisesRegex(OSError, "not open"):
+            idle.pause()
+        idle._cmd.assert_called_once_with("pause @device")
+
     def test_no_inference_on_reopening_and_cancellation_stops_export(self):
         render, mix, cancel = Mock(), Mock(), threading.Event()
         target = self.folder / "out"
