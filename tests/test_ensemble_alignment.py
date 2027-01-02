@@ -143,3 +143,43 @@ class ImportTimingTest(unittest.TestCase):
         self.assertEqual(doc["backing"]["offset"], 0)
         self.assertTrue(all(t["offset"] == 0 for t in doc["tracks"]))
         self.assertEqual([project.digest(f) for f in self.paths], before)
+
+    def test_quiet_voice_slip_under_mild_master_compression(self):
+        voice = self.v.copy()
+        voice[self.rate * 3:self.rate * 5] *= .018
+        reference = np.arctan(2 * (.8 * voice + 1.7 * self.b)) / 2
+        for lag in (-27, 19):
+            with self.subTest(lag=lag):
+                self.write(reference, self.slip(voice, lag), self.b)
+                originals = [project.digest(p) for p in self.paths]
+                with patch.object(timing, "_linearize", return_value=None):
+                    self.assertNotIn("local_hint", timing.check(*self.paths))
+                result = timing.check(*self.paths)
+                self.assertEqual(result["status"], "inconsistent")
+                hint = result["local_hint"]
+                self.assertEqual((hint["track"], hint["lag_ms"]), ("voice", lag))
+                self.assertLess(hint["start"], round(self.rate * 4.065))
+                self.assertGreater(hint["end"], round(self.rate * 3.94))
+                self.assertEqual([project.digest(p) for p in self.paths], originals)
+
+    def test_reference_fit_cross_checks_untouched_windows_and_fails_closed(self):
+        factors = (.6, .25)
+        self.assertIsNone(timing._linearize(self.mix, self.v, self.b, self.rate, factors))
+        limited = np.tanh(self.mix)
+        self.assertIsNotNone(timing._linearize(limited, self.v, self.b, self.rate, factors))
+        alternating = limited.copy()
+        indices = np.arange(len(limited)) // (self.rate // 4) % 2 == 1
+        alternating[indices] = self.mix[indices] * .96
+        self.assertIsNone(timing._linearize(alternating, self.v, self.b, self.rate, factors))
+        with patch.object(np.linalg, "lstsq", side_effect=np.linalg.LinAlgError):
+            self.assertIsNone(timing._linearize(limited, self.v, self.b, self.rate, factors))
+        self.write(limited, self.v, self.b)
+        self.assertEqual(timing.check(*self.paths)["status"], "aligned")
+
+    def test_compressed_reference_already_contains_the_offbeat(self):
+        moved = self.slip(self.v, 27)
+        self.write(np.tanh(.6 * moved + .25 * self.b), moved, self.b)
+        self.assertEqual(timing.check(*self.paths)["status"], "aligned")
+        self.write(self.mix, moved, self.b)
+        with patch.object(timing, "_linearize", side_effect=AssertionError):
+            self.assertEqual(timing.check(*self.paths)["local_hint"]["lag_ms"], 27)

@@ -63,6 +63,76 @@ def _solo_gain(mix, voice, rate):
     return gain
 
 
+def _linearize(mix, voice, backing, rate, factors):
+    """Recover a mildly compressed reference for comparison only.
+
+    Estimate z + c*z^3 + d*z^5 = a*x + b*y in alternating 250 ms windows.
+    Use no shifted samples or delay parameters. Reject the fit unless it also
+    reduces reconstruction error in the intervening, unseen windows.
+    """
+    width = round(rate / 4)
+    count = len(mix) // width
+    if count < 12:
+        return None
+    x, y, z = (v[:count * width].reshape(count, width) for v in (voice, backing, mix))
+
+    def power(v):
+        return np.einsum("ij,ij->i", v, v)
+
+    a, b = factors
+    scale = np.minimum(a * a * power(x), b * b * power(y))
+    baseline = power(z - a * x - b * y)
+    active = scale > width * 1e-10
+    train = np.arange(count) % 2 == 0
+    # Ignore discrepancies too small to need a correction, or too large for
+    # a reliable same-source fit. Cap the per-window regression work.
+    good = active & (baseline > 1e-9 * scale) & (baseline < .025 * scale)
+    if np.sum(good & train) < 4 or np.sum(good & ~train) < 4:
+        return None
+    stride = max(1, width // 400)
+    estimates = []
+    for pos in np.flatnonzero(good & train):
+        u = z[pos, ::stride]
+        t = u * u
+        basis = np.stack((x[pos, ::stride], y[pos, ::stride], -u * t, -u * t * t), axis=1)
+        try:
+            fit, _, rank, _ = np.linalg.lstsq(basis, u, rcond=1e-8)
+        except np.linalg.LinAlgError:
+            return None
+        if rank == 4:
+            estimates.append(fit)
+    if len(estimates) < 4:
+        return None
+    ga, gb, c, d = np.median(estimates, axis=0)
+    peak2 = np.max(np.abs(mix)) ** 2
+    # Bound the inverse gain at the loudest sample and require monotonicity.
+    if not (0 <= c * peak2 <= .25 and 0 <= d * peak2 ** 2 <= .1
+            and abs(ga / a - 1) < .1 and abs(gb / b - 1) < .1):
+        return None
+    square = mix * mix
+    corrected = mix * (1 + square * (c + d * square))
+    error = corrected[:count * width].reshape(count, width) - ga * x - gb * y
+    improved = power(error) < baseline * .1
+    if np.mean(improved[active & ~train]) < .75:
+        return None
+    return corrected, ga, gb
+
+
+def _pairs(mix, voice, backing, rate):
+    factors = _gains(mix, voice, backing, rate)
+    if factors is None:
+        return
+    vocal, music = voice * factors[0], backing * factors[1]
+    yield "voice", vocal, mix - music
+    yield "backing", music, mix - vocal
+    # Only try a nonlinear reference after both original probes missed.
+    restored = _linearize(mix, voice, backing, rate, factors)
+    if restored is not None:
+        corrected, a, b = restored
+        yield "voice", voice * a, corrected - backing * b
+        yield "backing", backing * b, corrected - voice * a
+
+
 def _match(x, target, rate, tolerance_ms):
     """Find an actual displaced waveform, not just two voices following the same beat."""
     width, hop, limit, guard = (round(ms * rate / 1000) for ms in (35, 10, 80, 2))
@@ -128,11 +198,7 @@ def _probe(reference, voice, backing, tolerance_ms, *, solo=False):
                         continue
                     pairs = (("voice", v * gain, mix),)
                 else:
-                    factors = _gains(mix, v, b, rate)
-                    if factors is None:
-                        continue
-                    vocal, music = v * factors[0], b * factors[1]
-                    pairs = (("voice", vocal, mix - music), ("backing", music, mix - vocal))
+                    pairs = _pairs(mix, v, b, rate)
                 for track, stem, target in pairs:
                     hit = _match(stem, target, rate, tolerance_ms)
                     if hit:
