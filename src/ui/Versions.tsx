@@ -34,7 +34,8 @@ function sourceInfo(song: SongSummary) {
   return [song.who && 'UP ' + song.who, song.bvid ? song.bvid + ' · P' + songPage(song) : song.alias || song.id, duration(song.durationSec)].filter(Boolean).join(' · ');
 }
 
-export function Versions({ group, source, currentId, playing, onRoot, onBack, onSource, onPlay, onLearn, versions, collectionName, onRename, renameDisabled, onRemove }: {
+export function Versions({ onEnsemble, group, source, currentId, playing, onRoot, onBack, onSource, onPlay, onLearn, versions, collectionName, onRename, renameDisabled, onRemove }: {
+  onEnsemble?: (song: SongSummary) => void;
   onRemove: (song: SongSummary) => void;
   versions: Record<string, string>; collectionName: string; renameDisabled: boolean; onRename: (song: SongSummary) => void;
   group: AlbumGroup; source?: SongSource; currentId?: string; playing: boolean;
@@ -91,6 +92,7 @@ export function Versions({ group, source, currentId, playing, onRoot, onBack, on
             <div className="sl-version-info"><strong>{name || label}</strong><span>{name && label + ' · '}{detail.join(' · ')}</span></div>
             <span className="sl-version-count">{selected && playing ? '播放中' : duration(song.durationSec)}</span>
           </button>
+          {onEnsemble && <button className="sl-btn sl-ensemble-start" onClick={() => onEnsemble(song)}>多人演唱</button>}
           <button className="sl-version-rename" disabled={renameDisabled} onClick={() => onRename(song)}>版本改名</button>
           <VersionFile song={song} />
           <VersionMenu disabled={renameDisabled} remove={() => onRemove(song)} />

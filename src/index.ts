@@ -53,6 +53,7 @@ import { pushCommand, runtime, setStarted } from './runtime';
 import { compose } from './pitch';
 import { Library, validId } from './library';
 import { locateVersion } from './locateVersion';
+import { Ensemble } from './ensemble';
 import { registerLyricsImport } from './lyricsImport';
 import { Trash } from './trash';
 import { collectionStore } from './collectionStore';
@@ -227,10 +228,19 @@ export function apply(ctx: HostContext): void {
   registerWallpapers(route, fileURLToPath(new URL('./wall-scene.js', import.meta.url)));
   registerWallPrefs(route, dataDir);
   const lyrics = registerLyricsImport(route, dataDir, library);
+  // Opt in only from an isolated, local Windows test profile.
+  const ensemble = process.platform === 'win32' && process.env.SINGINGLAB_ENSEMBLE === '1' &&
+    process.env.DSH_HOME && resolve(process.env.DSH_HOME).toLowerCase() !== resolve(homedir(), '.dsh').toLowerCase()
+    ? new Ensemble(join(dataDir, 'ensemble'), join(assetsDir, 'sing', 'ensemble_bridge.py'),
+      library, id => lyrics.detail(id), serveFile) : undefined;
+  if (ensemble) {
+    route('/api/dsh-singinglab/ensemble', ['POST'], request => ensemble.handle(request));
+    ctx.effect(() => () => ensemble.close(), 'dsh-singinglab ensemble');
+  }
   const collections = collectionStore(dataDir);
   route('/api/dsh-singinglab/library', ['GET'], async () => {
     const [songs, snapshot] = await Promise.all([lyrics.list(), collections.load()]);
-    return json({ ok: true, songs, ...snapshot, trashToken: trash.latest,
+    return json({ ok: true, ensembleEnabled: ensemble && true, ensembleActive: ensemble?.active, songs, ...snapshot, trashToken: trash.latest,
       ...(trash.warning && { collectionLocked: true, collectionWarning: trash.warning }) });
   });
   route('/api/dsh-singinglab/trash', ['POST'], async request => {
@@ -551,7 +561,7 @@ export function apply(ctx: HostContext): void {
   route('/api/dsh-singinglab/jobs', ['GET'], async (request) => {
     // 网页带上它已经执行过的最后一条指令编号，这里只给新的（她说「放这首」）
     const after = Number(new URL(request.url).searchParams.get('after') ?? 0);
-    return json({ ok: true, jobs: learner?.jobs ?? [], hiddenIds: trash.hiddenIds, missing: await studio!.check(), commands: runtime.commands.filter((c) => c.id > after) });
+    return json({ ok: true, ensembleActive: ensemble?.active, jobs: learner?.jobs ?? [], hiddenIds: trash.hiddenIds, missing: await studio!.check(), commands: runtime.commands.filter((c) => c.id > after) });
   });
 
   // ── 学歌准备 ──

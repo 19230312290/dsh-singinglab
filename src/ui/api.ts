@@ -41,6 +41,9 @@ async function post<T>(path: string, body: unknown): Promise<T> {
   return out as T;
 }
 
+export type Take = { name: string; hash: string; dry: boolean; seconds: number };
+export type EnsembleList = { results: Take[]; linked: string; skipped: number; exists: boolean; running: boolean };
+
 interface PhraseReply { start: number; end: number; renderSec: number; audio?: ArrayBuffer }
 
 async function editPhrase(id: string, start: number, end: number, f0: string, key: number, voiceFocus: boolean,
@@ -69,7 +72,16 @@ async function get<T>(path: string): Promise<T> {
 export const api = {
   trash: (req: import('../trash').TrashRequest) => post<{ token: string }>('trash', req),
   restoreTrash: (restore: string) => post<{ token: string | null }>('trash', { restore }),
-  library: () => get<{ trashToken?: string | null; songs: SongSummary[]; collections?: Collections; collectionWarning?: string; collectionLocked?: boolean }>('library'),
+  ensembleList: (id: string, take?: Take) => post<EnsembleList>('ensemble',
+    { op: take ? 'link' : 'list', id, name: take?.name, hash: take?.hash }),
+  ensembleStatus: (id: string, open = false) => post<{ running: boolean; error?: string }>(
+    'ensemble', { op: open ? 'open' : 'running', id }),
+  ensemblePreview: async (id: string, { name, hash }: Take) => {
+    const res = await request('ensemble', { op: 'preview', id, name, hash });
+    if (!res.ok) throw new Error((await res.json()).error || '无法打开成品。');
+    return res.blob();
+  },
+  library: () => get<{ ensembleEnabled?: boolean; ensembleActive?: boolean; trashToken?: string | null; songs: SongSummary[]; collections?: Collections; collectionWarning?: string; collectionLocked?: boolean }>('library'),
   saveCollections: (collections: Collections) => post<{ collections: Collections }>('collections', { collections }).then(r => r.collections),
   song: (id: string) => get<{ song: SongDetail }>(`song?id=${encodeURIComponent(id)}`).then((r) => r.song),
   locate: (id: string, source: string, action: 'reveal' | 'folder' | 'copy') =>
@@ -89,7 +101,7 @@ export const api = {
   editAudioUrl: (id: string, name: Stem | 'accomp' | 'phrase', key: number, voiceFocus = false) => `${BASE}/edit-audio?id=${encodeURIComponent(id)}&name=${name}&key=${key}&focus=${voiceFocus ? 1 : 0}`,
   editPhrase,
   editSave: (id: string, f0: string, key: number, ops: import('../editor').EditOp[], voiceFocus: boolean, voiceId?: string, focusRate?: number, newVersion = false) => post<{ songId?: string; sec: number; editedAt: number }>('edit-save', { id, f0, key, ops, voiceFocus, voiceId, focusRate, newVersion }),
-  jobs: (after = 0) => get<{ jobs: Job[]; hiddenIds?: string[]; missing: string | null; commands: Array<{ id: number; type: 'play' | 'edited'; songId: string }> }>(`jobs?after=${after}`),
+  jobs: (after = 0) => get<{ ensembleActive?: boolean; jobs: Job[]; hiddenIds?: string[]; missing: string | null; commands: Array<{ id: number; type: 'play' | 'edited'; songId: string }> }>(`jobs?after=${after}`),
   retry: (id: string) => post<{ job: Job }>('retry', { id }).then(r => r.job),
   releaseLocal: (token: string) => post('local', { action: 'release', token }).catch(() => {}),
   beginLocal: (file: File) => post<{ token: string }>('local', { action: 'begin', name: file.name, size: file.size }).then(r => r.token),

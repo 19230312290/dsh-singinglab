@@ -60,6 +60,22 @@ export const collectionStyle = `
 .sl-theme-night .sl-song-menu { background: rgba(22,34,65,.98); }
 .sl-song-menu button { display: block; text-align: left; border-radius: 10px; width: 100%; padding: 8px 12px; font-size: 13px; }
 .sl-version-tools { min-width: 0; }
+.sl-root .sl-ensemble-start { white-space: nowrap; flex: none; height: 34px; padding: 0 12px; font-size: 13px; }
+.sl-root dialog.sl-ensemble {
+  color: var(--ink); margin: auto; width: min(500px, calc(100% - 32px)); padding: 24px;
+  max-height: min(80vh, 680px); border: 1px solid #9abafa50; overflow-wrap: anywhere;
+}
+.sl-ensemble::backdrop { background: #05173288; backdrop-filter: blur(6px); }
+.sl-ensemble h2 { font-size: 21px; margin: 5px 0 14px; }
+.sl-ensemble h3 { font-size: 14px; margin: 20px 0 4px; }
+.sl-ensemble-intro, .sl-ensemble p { font-size: 14px; line-height: 1.65; }
+.sl-ensemble-result { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 10px 0; border-top: 1px solid #91a8d43b; font-size: 14px; }
+.sl-ensemble-result > div { margin-right: auto; }
+.sl-ensemble-result audio { width: 100%; height: 38px; }
+@container (max-width: 650px) {
+  .sl-version-tools:has(.sl-ensemble-start) { flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+  .sl-root .sl-version-tools:has(.sl-ensemble-start) .sl-version-row { flex-basis: 100%; }
+}
 .sl-version-menu { position: relative; flex:none; }
 .sl-root .sl-version-menu .sl-song-menu { z-index: 5; top: auto; bottom: 100%; }
 .sl-root .sl-danger-link { color: #b4253c; }
