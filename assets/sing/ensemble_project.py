@@ -18,10 +18,10 @@ from scipy.io import wavfile
 import soundfile as sf
 
 if __package__:
-    from . import studio_presets, track_alignment
+    from . import studio_presets, ensemble_alignment
 else:
     import studio_presets
-    import track_alignment
+    import ensemble_alignment
 
 ROLES = {k: v for k, v in studio_presets.ROLES.items() if k != "neutral"}
 KINDS = ("voice", "backing", "reference")
@@ -226,7 +226,7 @@ def create(root, title, voice, backing, *, reference=None, lyrics=None, roles=("
         if original:
             _require(not studio_presets._duplicate(v, ref) and not studio_presets._duplicate(b, ref),
                      "原混音不能是分轨副本")
-            alignment = track_alignment.check(ref, v, b)
+            alignment = ensemble_alignment.check(ref, v, b)
         else:
             alignment = dict(status="uncertain", reason="没有同版原混音，请试听交接点并按需微调偏移")
         parts = parse_lyrics(lyrics, rate, frames) if lyrics else [segment(0, frames)]
