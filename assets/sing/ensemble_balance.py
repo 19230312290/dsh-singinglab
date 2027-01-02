@@ -149,8 +149,8 @@ def suggest(root, doc, stems, *, cancel=None):
         if not backing["locked"]:
             if common.sum() < enough:
                 info["reason"] = "伴奏与主唱共同有声不足 0.3 秒"
-            elif doc["alignment"]["status"] in ("shifted", "inconsistent"):
-                warnings.append("导入时发现错位，先试听交接处。保留伴奏推子与避让设置")
+            elif project.timing_warning(doc):
+                warnings.append("分轨时间有疑问，先试听交接处。保留伴奏推子与避让设置")
                 info["reason"] = "需要确认伴奏与主唱对齐"
             else:
                 bed = levels["backing"][common]

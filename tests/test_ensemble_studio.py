@@ -30,6 +30,15 @@ class TimelineTest(unittest.TestCase):
         self.assertEqual(transport.coordinate(39, 100, 44100, 44100, True), 17640)
         self.assertEqual(transport.clock(44100 * 60 - 1, 44100), "01:00.000")
 
+    def test_conflicting_timing_still_asks_before_export(self):
+        import ensemble_project
+        app = Mock(project=ensemble_project, stems={"test": "rendered"})
+        app.doc = dict(alignment=dict(status="uncertain", original_status="inconsistent"))
+        app.messages.askyesno.return_value = False
+        studio.Studio.export_dialog(app)
+        app.messages.askyesno.assert_called_once()
+        app.popup.assert_not_called()
+
     def test_boundary_is_owned_by_next_line_and_backwards_drag_is_supported(self):
         self.assertEqual(transport.touching(self.parts, 100, 100), ["b"])
         self.assertEqual(transport.touching(self.parts, 50, 100), ["a"])

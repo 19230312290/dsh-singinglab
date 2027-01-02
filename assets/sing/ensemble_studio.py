@@ -953,8 +953,8 @@ class Studio:
             self.notice("请先生成本次分工。已经生成过的角色会优先复用。")
             return
         alignment = self.doc["alignment"]["status"]
-        if alignment in ("shifted", "inconsistent") and not self.messages.askyesno(
-            "分轨可能错位", "导入时检测到了时间偏移。建议先试听并微调各轨起点。仍要按现在的设置导出吗？",
+        if self.project.timing_warning(self.doc) and not self.messages.askyesno(
+            "请核对分轨时间", "分轨时间有疑问。建议先试听交接处。仍要按现在的设置导出吗？",
             parent=self.root, default="no"
         ):
             return
