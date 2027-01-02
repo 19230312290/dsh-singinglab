@@ -291,6 +291,11 @@ def export(root: Path, doc: dict, stems: dict[str, Path], destination: Path, *, 
             if dry:
                 report["raw"][key] = "raw/" + name
                 _raw(paths[key], stage / "raw" / name, total)
+        if __package__:
+            from . import ensemble_balance
+        else:
+            import ensemble_balance
+        ensemble_balance.duck(stage, report, doc, paths, cancel)
         _sum(stage, report, cancel)
         _master(stage, report, cancel)
         for k, p in paths.items():
