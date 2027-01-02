@@ -91,7 +91,7 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       if (e.defaultPrevented || el?.closest('input, textarea, select, [role="slider"]') || el?.isContentEditable) return;
-      if (!document.querySelector('.sl-root') || document.querySelector('.sl-studio, .sl-learn-confirm, .sl-editor, .sl-lyric-dialog, .sl-display-dialog, .sl-bili-dialog, .sl-wall-panel')) return;
+      if (!document.querySelector('.sl-root') || document.querySelector('.sl-ensemble, .sl-studio, .sl-learn-confirm, .sl-editor, .sl-lyric-dialog, .sl-display-dialog, .sl-bili-dialog, .sl-wall-panel')) return;
       if (e.code === 'Space' && el?.closest('button')) return;
       if (e.code === 'Space') {
         e.preventDefault();

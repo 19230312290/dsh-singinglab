@@ -107,7 +107,8 @@ def build_preview(folder, doc, render, mix, temp, progress, cancel, *, generate=
 
 
 class Studio:
-    def __init__(self, root, project, render, mix):
+    def __init__(self, root, project, render, mix, *, linked=False):
+        self.linked, self.host_lost = linked, False
         import tkinter as tk
         from tkinter import filedialog, messagebox, ttk
 
@@ -177,8 +178,12 @@ class Studio:
         head.pack(fill="x")
         self.label(head, "SingingLab", WHITE, 14, True).pack(side="left")
         self.label(head, "   /   多人演唱", "#b1c7e6", 10).pack(side="left")
-        for label, callback, global_ in (("保存", self.save, False), ("打开工程", self.open_dialog, True),
-                                         ("新建", self.create_dialog, True)):
+        actions = [("保存", self.save, False)]
+        if self.linked:
+            actions.append(("返回歌库", self.close, True))
+        else:
+            actions.extend([("打开工程", self.open_dialog, True), ("新建", self.create_dialog, True)])
+        for label, callback, global_ in actions:
             self.button(head, label, callback, global_=global_).pack(side="right", padx=px(3))
         self.label(head, textvariable=self.title, fg=WHITE, bold=True, anchor="w").pack(
             side="left", fill="x", expand=True, padx=px(18))
@@ -964,7 +969,12 @@ class Studio:
         mode = "干声模式，跳过轨道效果，另附未调整的原分轨" if self.dry.get() else "沿用试听时的效果设置"
         self.label(win, mode, SOFT, 9).pack(anchor="w")
         default = self.project_dir / "exports"
-        parent = self.field(win, "导出位置", str(default), picker=lambda: self.dialog.askdirectory(parent=win))
+        if self.linked:
+            self.label(win, "导出到工程内的 exports，返回歌库后再选择关联的成品。", SOFT, 9).pack(anchor="w")
+            self.label(win, str(default), wraplength=self.px(440), justify="left").pack(anchor="w")
+            parent = self.tk.StringVar(value=str(default))
+        else:
+            parent = self.field(win, "导出位置", str(default), picker=lambda: self.dialog.askdirectory(parent=win))
         self.label(win, "每次新建文件夹，保留之前的导出。", SOFT, 9).pack(anchor="w")
         def submit():
             chosen = Path(parent.get().strip())
@@ -1087,8 +1097,25 @@ class Studio:
             return
         self.finish_close()
 
+    def host_exit(self):
+        """Keep the last explicit save intact when the DSH session ends."""
+        self.host_lost = True
+        self.player.close()
+        if self.busy:
+            self.closing = True
+            self.stop_job()
+        else:
+            self.finish_close()
+
     def finish_close(self):
-        if self.may_leave():
+        if self.host_lost and self.dirty:
+            try:
+                self.project.save(self.project_dir, self.doc, autosave=True)
+            except Exception as error:
+                self.closing = self.host_lost = False
+                self.alert(f"宿主已退出，自动保存失败。请保留此窗口，恢复磁盘空间后点「保存」。{error}")
+                return
+        if self.host_lost or self.may_leave():
             self.closing = True
             self.player.close()
             self.temp.cleanup()

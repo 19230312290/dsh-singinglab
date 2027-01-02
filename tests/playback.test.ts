@@ -47,6 +47,26 @@ async function setup() {
   return { e, audio: e.audio as unknown as AudioStub };
 }
 
+it('holds audio across an early dialog close until the host releases the studio', async () => {
+  const { e, audio } = await setup();
+  const { api } = await import('../src/ui/api');
+  const pending = Promise.withResolvers<{ running: boolean }>();
+  const status = vi.spyOn(api, 'ensembleStatus').mockReturnValueOnce(pending.promise);
+  e.holdEnsemble(true);
+  const opening = e.launchEnsemble('A');
+  e.holdEnsemble(false);
+  await audio.play();
+  expect(audio.paused).toBe(true);
+  pending.resolve({ running: true });
+  await opening;
+  await audio.play();
+  expect(audio.paused).toBe(true);
+  e.setEnsembleActive(false);
+  await audio.play();
+  expect(audio.paused).toBe(false);
+  status.mockRestore();
+});
+
 const bookmark = 'dsh-singinglab.lastSong';
 function memory(initial: string | null) {
   const data = new Map([[bookmark, initial]]);

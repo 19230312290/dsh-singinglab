@@ -8,6 +8,7 @@ import { sourceKey } from '../songGroups';
 import { catalog, matchesVersion, namedSong, visibleAlbums } from '../collections';
 import { AlbumGrid, ArrangeBar, FolderPicker, SortPicker, useOrganizer } from './Collections';
 import { Restore, TrashDialog, type Removal } from './Trash';
+import { EnsembleDialog } from './EnsembleDialog';
 import { Versions } from './Versions';
 import { LocalImport } from './LocalImport';
 import { LearnConfirm } from './LearnConfirm';
@@ -20,6 +21,7 @@ import { Icon } from './icons';
 interface Result { q: string; page: number; hits: Hit[]; loading: boolean; more?: boolean; error?: string }
 
 export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroImage: string | null }) {
+  const [ensemble, setEnsemble] = useState<SongSummary>();
   const [importing, setImporting] = useState(false);
   const customHero = useWallBackground('hero');
   const engine = getEngine();
@@ -57,7 +59,7 @@ export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroI
   const [picking, setPicking] = useState<Hit | null>(null);
   const back = () => navigate(source ? group?.key : undefined);
   useEffect(() => {
-    if (removal || (!picking && !group)) return;
+    if (ensemble || removal || (!picking && !group)) return;
     const handle = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
         document.querySelector('.sl-learn-confirm[aria-busy="true"]') || scroll.current?.closest('[inert]') ||
@@ -103,7 +105,10 @@ export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroI
     }
   };
   const keys = useSearchKeys(() => void searchBili());
-  const local = () => { setChoice(undefined); setImporting(true); };
+  const local = () => {
+    if (engine.ensembleBlocked) { engine.notify('请先从多人演唱返回歌库。'); return; }
+    setChoice(undefined); setImporting(true);
+  };
   const play = (song: SongSummary, shuffle = s.shuffle) => {
     const order = source?.versions ?? playlist;
     engine.playCollection(song.id, order.map(x => x.id), shuffle, !!source || folder.id !== 'all' || !!q);
@@ -141,7 +146,7 @@ export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroI
       </section>
       </div>
       {s.trashToken && <Restore token={s.trashToken} busy={!!s.savingCollections} />}
-      {group ? <Versions onRemove={version => remove({ album: group, version, revision: data.revision })} group={group} source={source} currentId={currentId} playing={s.playing}
+      {group ? <Versions onEnsemble={s.ensembleEnabled ? setEnsemble : undefined} onRemove={version => remove({ album: group, version, revision: data.revision })} group={group} source={source} currentId={currentId} playing={s.playing}
         onBack={back} onRoot={() => navigate()} onSource={src => navigate(group.key, src.key)} onPlay={play} onLearn={setPicking}
         versions={data.versions} collectionName={folder.name}
         renameDisabled={tools.disabled} onRename={song => tools.show({ kind: 'version', id: 'v:' + song.id, original: song.voice || song.voiceId || '未标注角色' })} /> : <>
@@ -209,6 +214,7 @@ export function Library({ onOpenNow, heroImage }: { onOpenNow: () => void; heroI
       }} />}
       {choice && <SourceDialog choice={choice} close={() => setChoice(undefined)} search={searchBili} onLocal={local}
         select={hit => { setChoice(undefined); setPicking(hit); }} />}
+      {ensemble && <EnsembleDialog song={ensemble} onClose={() => setEnsemble(undefined)} />}
       {importing && <LocalImport onClose={() => setImporting(false)} onSelect={hit => { setImporting(false); setPicking(hit); }} />}
       {picking ? <LearnConfirm hit={picking} onClose={() => setPicking(null)} /> : null}
     </div>

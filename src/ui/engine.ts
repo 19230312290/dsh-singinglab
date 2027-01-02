@@ -9,6 +9,8 @@ import { catalog, emptyCollections, type Collections } from '../collections';
 export type Repeat = 'off' | 'all' | 'one';
 
 export interface PlayerState {
+  ensembleEnabled?: boolean;
+  ensembleActive?: boolean;
   songs: SongSummary[];
   collections: Collections;
   collectionWarning?: string;
@@ -75,6 +77,9 @@ class Engine {
   private request?: AbortController;
   private audioUrl?: string;
   private pendingTime: number | null = null;
+  private ensembleHold = false;
+  private ensemblePending = false;
+  private ensembleEpoch = 0;
   private playOnLoad = false;
   private librarySeq = 0;
   private originalQueue: string[] = [];
@@ -99,7 +104,10 @@ class Engine {
     this.audio = new Audio();
     this.audio.preload = 'auto';
     this.audio.volume = this.state.volume;
-    this.audio.addEventListener('play', () => this.set({ playing: true }));
+    this.audio.addEventListener('play', () => {
+      if (this.ensembleBlocked) this.pause();
+      else this.set({ playing: true });
+    });
     this.audio.addEventListener('pause', () => { this.set({ playing: false }); this.bookmark(); });
     this.audio.addEventListener('timeupdate', () => {
       if (Math.floor(this.time) !== this.savedSecond) this.bookmark();
@@ -128,11 +136,13 @@ class Engine {
 
   /** 学歌状态：有在学的每 1.5 秒问一次，没有就 8 秒一次 */
   private pollJobs = async (): Promise<void> => {
+    const epoch = this.ensembleEpoch;
     const seq = ++this.jobSeq;
     clearTimeout(this.jobTimer);
     try {
-      const { jobs: allJobs, missing, commands, hiddenIds } = await api.jobs(Math.max(0, this.lastCommand));
+      const { jobs: allJobs, missing, commands, hiddenIds, ensembleActive } = await api.jobs(Math.max(0, this.lastCommand));
       if (seq !== this.jobSeq) return;
+      if (epoch === this.ensembleEpoch && ensembleActive !== undefined) this.setEnsembleActive(ensembleActive);
       const hidden = new Set<string>(hiddenIds);
       const jobs = allJobs.filter(j => !matchesJob(j, hidden));
       // 回收站中的旧任务也要记为已读，否则还原会被误判成刚学完并触发自动播放。
@@ -171,7 +181,7 @@ class Engine {
       this.jobsLoaded = true;
     } catch { /* 下次再问 */ }
     if (seq !== this.jobSeq) return;
-    const active = this.state.jobs.some((j) => j.state === 'running' || j.state === 'queued');
+    const active = this.state.ensembleActive || this.state.jobs.some((j) => j.state === 'running' || j.state === 'queued');
     this.jobTimer = window.setTimeout(this.pollJobs, active ? 1500 : 8000);
   };
 
@@ -233,6 +243,7 @@ class Engine {
   }
 
   openEditor(id: string | null): void {
+    if (id && this.ensembleBlocked) { this.notify('请先从多人演唱返回歌库。'); return; }
     if (id && this.removing.has(id)) { this.notify('正在移入回收站，请稍后再试'); return; }
     if (id) { this.playOnLoad = false; this.audio.pause(); } // 修音页自己试听，播放器先停
     this.set({ editing: id });
@@ -309,15 +320,17 @@ class Engine {
   }
 
   async refresh(): Promise<void> {
+    const epoch = this.ensembleEpoch;
     const seq = ++this.librarySeq;
     const before = this.state.collections;
     try {
-      const { songs, collections, collectionWarning, collectionLocked, trashToken } = await api.library();
+      const { songs, collections, collectionWarning, collectionLocked, trashToken, ensembleEnabled, ensembleActive } = await api.library();
       if (seq !== this.librarySeq) return;
       // 切回窗口时的旧请求可能比保存结果更晚返回。
       const latest = this.state.collections;
       const saved = latest !== before && latest.revision > (collections?.revision ?? 0) ? latest : collections ?? emptyCollections();
-      this.set({ songs, collections: catalog(songs, saved).data, collectionWarning, collectionLocked, trashToken: trashToken ?? null, error: null });
+      if (epoch === this.ensembleEpoch && ensembleActive !== undefined) this.setEnsembleActive(ensembleActive);
+      this.set({ songs, ensembleEnabled, collections: catalog(songs, saved).data, collectionWarning, collectionLocked, trashToken: trashToken ?? null, error: null });
       this.restoreBookmark();
     } catch (err) {
       if (seq !== this.librarySeq) return;
@@ -508,7 +521,7 @@ class Engine {
     this.audio.load();
     if (this.audioUrl) URL.revokeObjectURL(this.audioUrl);
     this.audioUrl = undefined;
-    this.playOnLoad = autoplay;
+    this.playOnLoad = autoplay && !this.ensembleBlocked;
     this.pendingTime = resumeAt ?? null;
     const current = this.state.current?.id === id ? this.state.current : null;
     const duration = current?.durationSec ?? this.state.songs.find(s => s.id === id)?.durationSec ?? 0;
@@ -556,7 +569,32 @@ class Engine {
     this.audio.pause();
   }
 
+  get ensembleBlocked() { return this.ensemblePending || this.ensembleHold || this.state.ensembleActive; }
+
+  async launchEnsemble(id: string) {
+    if (this.ensemblePending || this.state.editing) throw new Error('请先结束当前操作。');
+    this.ensemblePending = true;
+    this.pause();
+    try {
+      const status = await api.ensembleStatus(id, true);
+      this.setEnsembleActive(status.running);
+      return status;
+    } finally { this.ensemblePending = false; }
+  }
+
+  holdEnsemble(hold: boolean): void {
+    this.ensembleHold = hold;
+    if (hold) this.pause();
+  }
+
+  setEnsembleActive(active: boolean): void {
+    this.ensembleEpoch++;
+    if (active) this.pause();
+    if (this.state.ensembleActive !== active) this.set({ ensembleActive: active });
+  }
+
   toggle(): void {
+    if (this.ensembleBlocked) { this.notify('请先从多人演唱返回歌库。'); return; }
     if (this.removing.has(this.state.queue[this.state.index])) return;
     if (this.state.loading) { this.playOnLoad = !this.playOnLoad; return; }
     if (!this.audioUrl && this.state.queue[this.state.index]) {
@@ -619,6 +657,7 @@ class Engine {
   }
 
   private onEnded(): void {
+    if (this.ensembleBlocked) return;
     const { repeat, index, queue } = this.state;
     if (repeat === 'one') {
       this.seek(0);
