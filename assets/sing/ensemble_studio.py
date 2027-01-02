@@ -19,11 +19,13 @@ if __package__:
     from .studio_presets import ROLES
     from .ensemble_mixer import Mixer, state_text
     from .ensemble_balance_ui import Balance
+    from .ensemble_harmony_ui import Harmony
 else:
     from ensemble_transport import Player, clock, coordinate, pcm, peaks, region, touching
     from studio_presets import ROLES
     from ensemble_mixer import Mixer, state_text
     from ensemble_balance_ui import Balance
+    from ensemble_harmony_ui import Harmony
 
 
 INK, SOFT, PAPER, RULE, ACCENT = "#182b42", "#566b80", "#eff3f8", "#dce4ec", "#2055af"
@@ -141,6 +143,7 @@ class Studio:
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.make_widgets()
         self.balance = Balance(self, build_preview)
+        self.harmony = Harmony(self, build_preview)
         self.ready = True
         self.enabled()
         for key, fn in (("<Control-z>", self.undo), ("<Control-y>", self.redo),
@@ -587,7 +590,7 @@ class Studio:
             chosen = [key for key, (flag, _) in self.options.items() if flag.get() and not clear]
             intervals = {key: int(self.options[key][1].get()) for key in chosen}
         except ValueError:
-            self.alert("和声请填写 −12 到 12 的整数。0 表示同旋律。")
+            self.alert("和声请填写 −12 到 12 的整数。0 保留该轨原有移调。")
             return
         self.change(lambda doc: set_voices(doc, self.selected, chosen, intervals))
 
@@ -637,7 +640,7 @@ class Studio:
                 flag.set(all(key in s["tracks"] for s in chosen))
                 values = {s["harmony"].get(key, 0) for s in chosen}
                 val.set(str(values.pop()) if len(values) == 1 else "0")
-        self.summary.configure(text=f"已选 {len(chosen)} 句  ·  0 齐唱，± 半音为手动和声")
+        self.summary.configure(text=f"已选 {len(chosen)} 句  ·  0 保留本轨移调，± 为附加半音")
         self.draw()
 
     def select_rows(self, event=None):

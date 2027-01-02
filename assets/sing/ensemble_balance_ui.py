@@ -194,7 +194,7 @@ class Balance:
 class Comparison:
     """A/B 共用一个设备、同一播放位置。关闭时丢弃临时建议，只有应用才写入。"""
 
-    def __init__(self, owner, draft, result):
+    def __init__(self, owner, draft, result, *, original=None, on_apply=None):
         self.owner, self.draft, self.result = owner, draft, result
         app = self.app = owner.app
         self.player = Player()
@@ -202,7 +202,8 @@ class Comparison:
         win.protocol("WM_DELETE_WINDOW", self.cancel)
         win.bind("<Escape>", lambda e: self.cancel())
         self.paths = (app.sources["mix"], result[2]["mix"])
-        self.start, self.end = region(draft["segments"], app.selected, -1, draft["frames"], True)
+        self.on_apply = on_apply
+        self.start, self.end = region((original or draft)["segments"], app.selected, -1, draft["frames"], True)
         self.position = self.start
         self.side = app.tk.IntVar(value=1)
         self.closed = False
@@ -217,7 +218,9 @@ class Comparison:
                                bg=WHITE, fg=INK, command=self.switch).pack(side="left")
         self.play_btn = app.ttk.Button(line, text="播放", command=self.play)
         self.play_btn.pack(side="right")
-        app.label(win, f"预设避让 {draft['duck_db']:g} dB。最终音量还受总线峰值保护影响。", GRAY, 9).pack(anchor="w")
+        note = ("B 加入所选和声。主唱的分工保持不变。" if original else
+                f"预设避让 {draft['duck_db']:g} dB。最终音量还受总线峰值保护影响。")
+        app.label(win, note, GRAY, 9).pack(anchor="w")
         line = app.tk.Frame(win, bg=WHITE)
         line.pack(fill="x", pady=app.px(8))
         app.ttk.Button(line, text="应用建议", command=self.apply).pack(side="right")
@@ -276,4 +279,4 @@ class Comparison:
 
     def apply(self):
         self.close()
-        self.owner.commit(self.draft, self.result)
+        (self.on_apply or self.owner.commit)(self.draft, self.result)
