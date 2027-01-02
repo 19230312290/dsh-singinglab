@@ -24,7 +24,9 @@ else:
 _HOME = Path.home() / ".dsh" / "dsh-singinglab"
 _WORKER = Path(__file__).resolve().with_name("ensemble_worker.py")
 _SERIAL = threading.Lock()
-_VERSION = "ensemble-v1"
+# v1 depends on whether the voice or pitch model was already loaded. Leave its
+# files intact for rollback, but never mix them with reproducible renders.
+_VERSION = "ensemble-v2"
 
 
 class Cancelled(RuntimeError):

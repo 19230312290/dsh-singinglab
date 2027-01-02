@@ -1,6 +1,7 @@
 """Isolated, serial RVC worker. The project supplies audio, never Python or weights."""
 
 import json
+from itertools import count
 import math
 import os
 from pathlib import Path
@@ -68,6 +69,23 @@ def convert(source, rate, synth):
     return result
 
 
+class _SeededGenerator:
+    """Apply the task's seed stream after lazy model setup, at synthesis time."""
+
+    def __init__(self, model, seeds):
+        self.model = model
+        self.seeds = seeds
+
+    def __getattr__(self, name):
+        return getattr(self.model, name)
+
+    def infer(self, *args, **kwargs):
+        import torch
+
+        torch.manual_seed(next(self.seeds))
+        return self.model.infer(*args, **kwargs)
+
+
 def _run(task):
     import random
     import torch
@@ -80,8 +98,16 @@ def _run(task):
     if gpu:
         torch.cuda.reset_peak_memory_stats()
     source, rate = sf.read(task["source"], dtype="float32", always_2d=True)
-    audio = convert(source.mean(axis=1), rate,
-                    lambda x: edit_worker.render(task["cfg"], x, None, task["key"]))
+    # Loading a voice, ContentVec or RMVPE consumes Torch randomness. The
+    # queue can start on any track after cancellation. Use one seed per
+    # synthesis call across the entire take, not identical noise every 12 s.
+    seeds = count(42)
+
+    def synth(x):
+        return edit_worker.render(task["cfg"], x, None, task["key"],
+                                  wrap_generator=lambda model: _SeededGenerator(model, seeds))
+
+    audio = convert(source.mean(axis=1), rate, synth)
     if not np.any(audio):
         raise RuntimeError("引擎没有生成可用的人声，请检查源文件或模型")
     sf.write(task["output"], audio, rate, subtype="FLOAT")
