@@ -17,9 +17,11 @@ import soundfile as sf
 if __package__:
     from .ensemble_transport import Player, clock, coordinate, pcm, peaks, region, touching
     from .studio_presets import ROLES
+    from .ensemble_mixer import Mixer, state_text
 else:
     from ensemble_transport import Player, clock, coordinate, pcm, peaks, region, touching
     from studio_presets import ROLES
+    from ensemble_mixer import Mixer, state_text
 
 
 INK, SOFT, PAPER, RULE, ACCENT = "#182b42", "#566b80", "#eff3f8", "#dce4ec", "#2055af"
@@ -61,13 +63,13 @@ def last_export(folder, project_id):
     try:
         if not exports.is_dir() or exports.resolve().parent != home:
             return None
-        candidates = sorted(exports.glob("SingingLab-*/manifest.json"),
+        candidates = sorted(exports.glob("*/manifest.json"),
                             key=lambda p: p.stat().st_mtime_ns, reverse=True)
     except (OSError, RuntimeError):
         return None
     for manifest in candidates:
         try:
-            if manifest.resolve().parent.parent != exports or manifest.stat().st_size > 8 * 1024 ** 2:
+            if manifest.resolve() != manifest or manifest.stat().st_size > 8 * 1024 ** 2:
                 continue
             report = json.loads(manifest.read_text(encoding="utf-8"))
             if (isinstance(report, dict) and report.get("project_id") == project_id
@@ -571,30 +573,7 @@ class Studio:
         self.confirm(win, apply, "添加")
 
     def track_dialog(self):
-        win = self.popup("轨道设置")
-        tracks = self.doc["tracks"]
-        ids = [t["id"] for t in tracks]
-        select = self.ttk.Combobox(win, state="readonly", width=32, values=list(track_names(self.doc).values()))
-        select.pack(fill="x")
-        select.current(ids.index(self.track_focus) if self.track_focus in ids else 0)
-        shift = self.field(win, "移调（半音）", width=12)
-        def show(*args):
-            shift.set(str(tracks[select.current()]["key"]))
-        select.bind("<<ComboboxSelected>>", show)
-        show()
-        def remove():
-            key = ids[select.current()]
-            if self.messages.askyesno("移除角色轨", "这条轨道会从所有分句中移除，原人声和模型仍保留。", parent=win):
-                win.destroy()
-                self.update(lambda: self.editor.remove_track(key))
-        self.ttk.Button(win, text="移除此轨", command=remove).pack(anchor="w")
-        def apply():
-            i, value = select.current(), int(shift.get())
-            if not -24 <= value <= 24:
-                raise ValueError("移调应在正负 24 个半音以内")
-            self.track_focus = ids[i]
-            self.change(lambda doc: doc["tracks"][i].update(key=value))
-        self.confirm(win, apply)
+        return Mixer(self)
 
     def assign(self, clear=False):
         if not self.selected:
@@ -725,7 +704,8 @@ class Studio:
             color = PALETTE[i] if i < len(rows) else SOFT
             ident = f"{i+1:02}" if i < len(rows) else "B"
             text(l, px(8), y + px(14), f"{ident}  {track['name'][:9]}", color, 9)
-            title = self.states.get(track["id"], "点此设置" if i < len(rows) else "原伴奏")
+            current = track if i < len(rows) else doc["backing"]
+            title = state_text(current, self.states.get(track["id"], ""))
             text(l, px(10), y + px(32), title[:15], SOFT, 8)
             c.create_rectangle(left, y+1, right, y+self.row-1, fill="#f5f8fc", outline="")
             if i == len(rows):
@@ -851,8 +831,8 @@ class Studio:
             return
         index = int((self.legend.canvasy(event.y)-self.lanes)//self.row)
         tracks = self.doc["tracks"]
-        if 0 <= index < len(tracks):
-            self.track_focus = tracks[index]["id"]
+        if 0 <= index <= len(tracks):
+            self.track_focus = tracks[index]["id"] if index < len(tracks) else "backing"
             self.track_dialog()
 
     def clear_preview(self):
