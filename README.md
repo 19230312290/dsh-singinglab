@@ -14,9 +14,34 @@
 
 **SingingLab** 是 **DeepSeek Harness** 的本地翻唱插件。选一段有权使用的音频，导入自己的 RVC 声音模型，就能让不同角色轮流接唱。
 
+这是 [luckui/dsh-singinglab](https://github.com/luckui/dsh-singinglab) 的个人维护分支，沿用 [MIT 许可](./LICENSE)。原版已有 B 站学歌、自动定调、修音和播放器。这个分支增加了本地 MP4 选轨、同曲多角色版本和逐句换唱。
+
 **[下载 local.17 桌面安装包](https://github.com/19230312290/dsh-singinglab/releases/download/v0.0.3-local.17/dsh-singinglab-0.0.3-local.17.tgz)**　·　[安装和升级](./docs/guide.md#start)　·　[本版更新](./CHANGELOG.md)　·　[GitHub Packages](https://github.com/users/19230312290/packages/npm/package/dsh-singinglab)
 
-已装旧版的用户请先[备份歌库和设置](./docs/guide.md#versions)。桌面端只需安装上面的 `.tgz`，重启 DSH NEXT 后打开「唱歌」。插件不附带角色模型。
+> **装过原版？** 两个仓库共用 `dsh-singinglab` 标识和默认歌库。请先[备份歌库和设置](./docs/guide.md#versions)，保留旧安装包，再选择其中一个版本安装。直接按包名安装可能得到原版。
+
+1. 在 Windows 的 DSH NEXT 打开「插件管理 → 安装插件」，填入上方 `.tgz` 的下载链接。如果连接超时，先下载到固定目录，再填完整文件路径。
+2. 等当前任务结束，退出并重开 DSH NEXT。打开「唱歌 → 学歌设置 → 一键准备」。首次准备需要联网下载运行环境和所选模型。建议使用 NVIDIA 显卡，使用 CPU 会慢得多。
+3. 导入有权使用且来源可信的 RVC 角色模型（`.pth`，可选配套 `.index`）。安装包不含角色模型、歌曲或示例歌库。请在可信的本地环境使用。
+
+## 从歌库选一版，听完再修
+
+下面是 **local.17** 的实际界面。点开《花》，选一个翻唱来源，就能在新海天、九条都和如月结那的版本之间切换。选择「新学角色」会保留已有版本。修音时可以只试调一小段，听过再决定是否保存。
+
+<table>
+  <tr>
+    <td width="50%"><img src="./screenshots/01-library.png" alt="歌库中 13 首歌按歌名归组，共有 24 个演唱版本"></td>
+    <td width="50%"><img src="./screenshots/02-versions.png" alt="花的同一清唱来源下有三个角色版本，可继续新学角色"></td>
+  </tr>
+  <tr><td align="center">按歌名找歌</td><td align="center">选一个角色版本</td></tr>
+  <tr>
+    <td><img src="./screenshots/03-player.png" alt="花的播放卡片与灯塔背景，可从卡片进入换声"></td>
+    <td><img src="./screenshots/04-tune.png" alt="简单修音中选定第四个人声片段，比较调整前后的音高"></td>
+  </tr>
+  <tr><td align="center">从播放页点「换声」</td><td align="center">只调整选中的人声片段</td></tr>
+</table>
+
+截图取自维护者的本地歌库，使用示例背景。封面及相关作品归各自权利人所有。桌面安装包对应 [local.17 发布页](https://github.com/19230312290/dsh-singinglab/releases/tag/v0.0.3-local.17)，仓库里的独立多人工作室实验不包含在这个版本中。
 
 **小雪**唱完「车站的钟慢了半拍」，**青岚**接一句「你把手伸出窗外」。话筒回到小雪手里时，再帮她把唱得轻的字托起来。
 
