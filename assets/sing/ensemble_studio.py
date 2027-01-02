@@ -106,6 +106,19 @@ def build_preview(folder, doc, render, mix, temp, progress, cancel, *, generate=
     return target, stems, paths, report
 
 
+def audition_range(doc):
+    """Bounds for comparing the same few seconds, in original sample time."""
+    data = doc["alignment"]
+    hint = data.get("local_hint")
+    if data["status"] != "inconsistent" or not isinstance(hint, dict):
+        return None
+    a, b = hint.get("start"), hint.get("end")
+    if (hint.get("track") not in ("voice", "backing") or type(a) is not int or type(b) is not int
+            or not 0 <= a < b <= doc["frames"] or b - a > doc["rate"]):
+        return None
+    return max(0, a - doc["rate"]), min(doc["frames"], b + doc["rate"])
+
+
 class Studio:
     def __init__(self, root, project, render, mix, *, linked=False):
         self.linked, self.host_lost = linked, False
@@ -228,6 +241,13 @@ class Studio:
 
         paned = tk.PanedWindow(self.root, orient="vertical", bg=RULE, sashwidth=px(6), bd=0, relief="flat")
         paned.pack(fill="both", expand=True, padx=px(10), pady=(0, px(8)))
+        self.timeline = paned
+        self.warning = tk.Frame(self.root, bg="#fff3de", padx=px(12), pady=px(4))
+        self.compare = self.button(self.warning, "听原混音", lambda: self.audition(True), compact=True)
+        self.compare.pack(side="right")
+        self.button(self.warning, "试听疑点", self.audition, primary=True, compact=True).pack(side="right", padx=px(6))
+        self.problem = self.label(self.warning, fg="#804010", anchor="w", size=9)
+        self.problem.pack(side="left", fill="x", expand=True)
         wave = tk.Frame(paned, bg=WHITE)
         paned.add(wave, height=px(314), minsize=px(145), stretch="always")
         wave.rowconfigure(0, weight=1)
@@ -480,6 +500,17 @@ class Studio:
         self.loop.set(False)
         self.dry.set(False)
         self.clear_preview()
+        self.warning.pack_forget()
+        if audition_range(doc):
+            hint = doc["alignment"]["local_hint"]
+            name = "人声" if hint["track"] == "voice" else "伴奏"
+            at = clock(hint["start"], doc["rate"])
+            self.problem.configure(text=f"{at} 附近的{name}可能错位。对照听前后各一秒，音轨位置不变。")
+            if "reference" in self.original:
+                self.compare.pack(side="right")
+            else:
+                self.compare.pack_forget()
+            self.warning.pack(fill="x", before=self.timeline, padx=self.px(10), pady=(0, self.px(6)))
         for path in previous.values():
             if path.parent.resolve() == Path(self.temp.name).resolve():
                 try:
@@ -487,6 +518,8 @@ class Studio:
                 except OSError:
                     pass
         self.refresh()
+        # The warning strip may have just changed the timeline geometry.
+        self.root.update_idletasks()
         self.fit()
         self.notice("工程已载入。点击歌词，勾选角色，再点「应用分工」。 " + str(doc["alignment"].get("reason", "")))
         if any(s["tracks"] for s in doc["segments"]):
@@ -875,6 +908,31 @@ class Studio:
 
     def current_path(self):
         return list(self.sources.values())[self.channel.current()]
+
+    def audition(self, reference=False):
+        if not self.editor or self.busy:
+            return
+        bounds = audition_range(self.doc)
+        if not bounds:
+            return
+        track = self.doc["alignment"]["local_hint"]["track"]
+        # The backing key changes after rendering. Always compare the original PCM file.
+        path = self.original.get("reference" if reference else track)
+        if path is None or path not in self.sources.values():
+            self.notice("这份工程缺少对应的原始分轨。")
+            return
+        try:
+            self.player.close()
+            self.loop.set(False)
+            self.channel.current(list(self.sources.values()).index(path))
+            self.position, end = bounds
+            self.switch()
+            self.player.play(self.current_path(), self.position, min(end, self.play_frames))
+            self.follow(center=True)
+            self.notice(str(self.doc["alignment"].get("reason", "")) + " 本次试听已关闭选区循环。")
+        except Exception as error:
+            self.alert(error)
+        self.enabled()
 
     def adjust_loop(self):
         if self.player.playing:

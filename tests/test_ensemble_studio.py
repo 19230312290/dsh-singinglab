@@ -23,6 +23,41 @@ class TimelineTest(unittest.TestCase):
                       dict(id="b", start=100, end=200, tracks=["y"], harmony={"y": -3}),
                       dict(id="c", start=250, end=320, tracks=[], harmony={})]
 
+    def test_compare_uses_same_bounded_range_and_unchanged_original_tracks(self):
+        hint = dict(track="backing", start=31000, end=32200)
+        doc = dict(rate=16000, frames=64000, alignment=dict(status="inconsistent", local_hint=hint))
+        before = json.dumps(doc)
+        app = object.__new__(studio.Studio)
+        app.editor, app.busy, app.play_frames = Mock(doc=doc), False, 64000
+        app.player, app.channel, app.loop = Mock(), Mock(), Mock()
+        app.switch, app.follow, app.notice, app.enabled = Mock(), Mock(), Mock(), Mock()
+        app.sources = dict(backing="processed", music="original", voice="singer", reference="mix")
+        app.original = dict(backing="original", voice="singer", reference="mix")
+        app.current_path = lambda: list(app.sources.values())[app.channel.current.call_args.args[0]]
+        app.audition()
+        app.player.play.assert_called_once_with("original", 15000, 48200)
+        app.loop.set.assert_called_once_with(False)
+        app.audition(True)
+        app.player.play.assert_called_with("mix", 15000, 48200)
+        app.sources = app.original.copy()
+        app.audition()
+        app.player.play.assert_called_with("original", 15000, 48200)
+        self.assertEqual(before, json.dumps(doc))
+        app.busy = True
+        app.audition()
+        self.assertEqual(app.player.play.call_count, 3)
+
+    def test_local_hint_bounds_reject_missing_invalid_or_global_timings(self):
+        timing = dict(status="inconsistent")
+        doc = dict(rate=16000, frames=48000, alignment=timing)
+        self.assertIsNone(studio.audition_range(doc))
+        for a, b in [(1, 90), (47920, 48000), (-1, 20), (1, 48001), (4, 4), (0, 40000), (True, 3)]:
+            timing["local_hint"] = dict(track="voice", start=a, end=b)
+            expected = {(1, 90): (0, 16090), (47920, 48000): (31920, 48000)}.get((a, b))
+            self.assertEqual(studio.audition_range(doc), expected)
+        timing.update(status="uncertain", local_hint=dict(track="voice", start=10, end=100))
+        self.assertIsNone(studio.audition_range(doc))
+
     def test_pixel_mapping_clamps_and_snaps_only_when_requested(self):
         self.assertEqual(transport.coordinate(-1, 100, 44100, 1000), 0)
         self.assertEqual(transport.coordinate(100, 100, 44100, 1000), 1000)
