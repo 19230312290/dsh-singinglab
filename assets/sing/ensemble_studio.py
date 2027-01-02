@@ -18,10 +18,12 @@ if __package__:
     from .ensemble_transport import Player, clock, coordinate, pcm, peaks, region, touching
     from .studio_presets import ROLES
     from .ensemble_mixer import Mixer, state_text
+    from .ensemble_balance_ui import Balance
 else:
     from ensemble_transport import Player, clock, coordinate, pcm, peaks, region, touching
     from studio_presets import ROLES
     from ensemble_mixer import Mixer, state_text
+    from ensemble_balance_ui import Balance
 
 
 INK, SOFT, PAPER, RULE, ACCENT = "#182b42", "#566b80", "#eff3f8", "#dce4ec", "#2055af"
@@ -138,6 +140,7 @@ class Studio:
         root.minsize(min(w, self.px(830)), min(h, self.px(580)))
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.make_widgets()
+        self.balance = Balance(self, build_preview)
         self.ready = True
         self.enabled()
         for key, fn in (("<Control-z>", self.undo), ("<Control-y>", self.redo),
@@ -310,7 +313,7 @@ class Studio:
     def enabled(self):
         for item, global_ in self.controls:
             item.configure(state="normal" if not self.busy and (global_ or self.editor) else "disabled")
-        self.cancel_btn.configure(state="normal" if self.busy and self.job_kind in ("generate", "listen", "export") else "disabled")
+        self.cancel_btn.configure(state="normal" if self.busy and self.job_kind in ("generate", "listen", "export", "analysis") else "disabled")
         self.folder_btn.configure(state="normal" if self.result and not self.busy else "disabled")
         self.channel.configure(state="readonly" if self.sources and not self.busy else "disabled")
         for widget in (self.snap_btn, self.loop_btn, self.dry_btn):
@@ -459,6 +462,7 @@ class Studio:
     def opened(self, value):
         previous = getattr(self, "original", {})
         self.project_dir, doc, self.dirty, self.wave, self.original, self.result = value
+        self.balance.last = None
         self.editor = self.project.Editor(doc)
         self.position = 0
         self.canvas.yview_moveto(0)
@@ -706,6 +710,8 @@ class Studio:
             text(l, px(8), y + px(14), f"{ident}  {track['name'][:9]}", color, 9)
             current = track if i < len(rows) else doc["backing"]
             title = state_text(current, self.states.get(track["id"], ""))
+            if i == len(rows) and doc["duck_db"] and not current["locked"] and not self.dry.get():
+                title = f"避让上限 {doc['duck_db']:g} dB" if not current["mute"] else title
             text(l, px(10), y + px(32), title[:15], SOFT, 8)
             c.create_rectangle(left, y+1, right, y+self.row-1, fill="#f5f8fc", outline="")
             if i == len(rows):
@@ -881,19 +887,24 @@ class Studio:
         except Exception as error:
             self.alert(error)
 
-    def job(self, kind, callback):
+    def job(self, kind, callback, *, success=None, message=""):
         if self.busy:
             return
         self.player.close()
         self.cancel.clear()
         self.job_kind, self.busy = kind, True
+        self.job_success = success
         self.enabled()
-        self.notice({"open": "正在核对工程和分轨…", "generate": "正在生成，已完成的分轨会保留…",
+        self.notice(message or {"open": "正在核对工程和分轨…", "analysis": "正在分析，尚未改动工程…",
+                     "generate": "正在生成，已完成的分轨会保留…",
                      "listen": "正在复用已有分轨…", "export": "正在导出分轨与混音，请等写入完成…"}[kind])
 
         def worker():
             try:
-                self.events.put(("done", callback()))
+                value = callback()
+                if kind == "analysis" and self.cancel.is_set():
+                    raise InterruptedError("已取消分析")
+                self.events.put(("done", value))
             except Exception as error:
                 self.events.put(("error", error))
         threading.Thread(target=worker, daemon=False).start()
@@ -903,7 +914,8 @@ class Studio:
 
     def stop_job(self):
         self.cancel.set()
-        self.notice("正在停止。已完成的分轨可以在下次生成时复用。")
+        self.notice("正在停止分析，保留当前设置。" if self.job_kind == "analysis" else
+                    "正在停止。已完成的分轨可以在下次生成时复用。")
 
     def listen(self, opening=False, generate=False):
         doc, folder = copy.deepcopy(self.doc), self.project_dir
@@ -987,11 +999,18 @@ class Studio:
                         self.states[key] = "已停止" if self.cancel.is_set() else "待生成"
                 self.draw()
             if self.cancel.is_set():
-                self.notice("已停止。已完成的人声会保留，可以重新生成或导出。")
+                self.notice("已取消分析，当前设置未改变。" if self.job_kind == "analysis" else
+                            "已停止。已完成的人声会保留，可以重新生成或导出。")
             elif self.job_kind == "listen" and self.opening:
                 self.notice("工程已打开。点「生成 / 重试」更新预览。 " + str(value))
             else:
                 self.alert(value)
+        elif self.job_kind == "analysis":
+            if self.cancel.is_set():
+                self.notice("已取消分析，当前设置未改变。")
+            else:
+                self.notice("分析完成。请先确认需要采用的建议。")
+                self.job_success(value)
         elif self.job_kind == "open":
             self.opened(value)
         elif self.job_kind == "export":
@@ -1002,22 +1021,25 @@ class Studio:
             if warnings:
                 self.messages.showwarning("导出完成，请留意", "\n".join(report["warnings"]), parent=self.root)
         else:
-            old = self.preview
-            self.preview, self.stems, paths, report = value
-            self.sources = {**paths, "voice": self.original["voice"], "music": self.original["backing"]}
-            if "reference" in self.original:
-                self.sources["reference"] = self.original["reference"]
-            labels = dict(track_names(self.doc), backing="伴奏", mix="完整混音", voice="原人声",
-                          music="原伴奏", reference="原混音")
-            self.channel.configure(values=[labels[key] for key in self.sources])
-            self.channel.current(0)
-            self.states = {t["id"]: "已完成" for t in self.doc["tracks"]}
-            self.switch()
-            self.enabled()
-            self.notice("已就绪。切换完整混音或单独音轨，勾选循环可反复听选中的句子。 " +
-                        "  ".join(report.get("warnings", [])))
-            if old is not None and old != self.preview:
-                self.discard(old)
+            self.use_preview(value)
+
+    def use_preview(self, value):
+        old = self.preview
+        self.preview, self.stems, paths, report = value
+        self.sources = {**paths, "voice": self.original["voice"], "music": self.original["backing"]}
+        if "reference" in self.original:
+            self.sources["reference"] = self.original["reference"]
+        labels = dict(track_names(self.doc), backing="伴奏", mix="完整混音", voice="原人声",
+                      music="原伴奏", reference="原混音")
+        self.channel.configure(values=[labels[key] for key in self.sources])
+        self.channel.current(0)
+        self.states = {t["id"]: "已完成" for t in self.doc["tracks"]}
+        self.switch()
+        self.enabled()
+        self.notice("已就绪。切换完整混音或单独音轨，勾选循环可反复听选中的句子。 " +
+                    "  ".join(report.get("warnings", [])))
+        if old is not None and old != self.preview:
+            self.discard(old)
 
     def discard(self, folder):
         # 只释放当前进程在私有临时目录中创建的旧试听文件。
