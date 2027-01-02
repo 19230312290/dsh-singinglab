@@ -183,3 +183,39 @@ class ImportTimingTest(unittest.TestCase):
         self.write(self.mix, moved, self.b)
         with patch.object(timing, "_linearize", side_effect=AssertionError):
             self.assertEqual(timing.check(*self.paths)["local_hint"]["lag_ms"], 27)
+
+    def test_delayed_bleed_in_reference_does_not_prove_misalignment(self):
+        voice = self.v.copy()
+        n = self.rate * 3
+        voice[:n] = .08 * np.roll(self.b, round(.126 * self.rate))[:n]
+        dry = .74 * voice + .62 * self.b
+        for signal in (dry, np.tanh(dry)):
+            self.write(signal, voice, self.b)
+            basic = timing.track_alignment.check(*self.paths)
+            self.assertEqual(basic["status"], "inconsistent")
+            result = timing.check(*self.paths)
+            self.assertEqual(result["status"], "uncertain")
+            self.assertEqual(result["original_status"], basic["status"])
+            self.assertEqual(result["tracks"], basic["tracks"])
+            self.assertIn("有分歧", result["reason"])
+        root = self.root / "conflict"
+        ref, v, b = self.paths
+        saved = project.create(root, "demo", v, b, reference=ref)
+        self.assertEqual(saved["alignment"], result)
+        self.assertTrue(project.timing_warning(project.load(root)))
+        self.assertEqual(saved["backing"]["offset"], 0)
+
+    def test_conflict_needs_every_sample_of_each_channel(self):
+        voice = self.v.copy()
+        n = self.rate * 3
+        voice[:n] = .08 * np.roll(self.b, round(.126 * self.rate))[:n]
+        dry = .74 * voice + .62 * self.b
+        edited = voice.copy()
+        edited[-1] += .00001
+        for ref, stem in ((dry, edited), (dry, np.column_stack((voice, edited))),
+                          (dry, self.slip(voice, -20, start=9.8)), (np.clip(dry, -.07, .07), voice)):
+            self.write(ref, stem, self.b)
+            self.assertFalse(timing._same_mix(*self.paths))
+            self.assertEqual(timing.check(*self.paths)["status"], "inconsistent")
+        self.assertIsNone(timing._mix_ratio(dry, self.v, np.zeros_like(self.b)))
+        self.assertIsNone(timing._mix_ratio(self.v, self.v, -self.v))

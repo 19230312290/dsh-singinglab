@@ -32,6 +32,12 @@ def _require(ok, message):
         raise ValueError(message)
 
 
+def timing_warning(doc):
+    """Keep export confirmation and automatic-edit guards when the evidence conflicts."""
+    timing = doc["alignment"]
+    return timing["status"] in ("shifted", "inconsistent") or timing.get("original_status") == "inconsistent"
+
+
 def _number(value, low, high, *, integer=False):
     _require(type(value) in ((int,) if integer else (int, float)) and low <= value <= high,
              f"参数必须在 {low} 到 {high} 之间" + ("，且为整数" if integer else ""))

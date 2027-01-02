@@ -157,10 +157,10 @@ def suggest(folder, doc, selected, lead, target, key, *, cancel=None):
     if lead == target or lead not in tracks or target not in tracks or key not in KEYS or not choice:
         raise ValueError("请先选择片段、调性和两条不同的角色轨")
     a, b = tracks[lead], tracks[target]
-    if doc["alignment"]["status"] in ("shifted", "inconsistent") or len({
+    if project.timing_warning(doc) or len({
         doc["backing"]["offset"], a["offset"], b["offset"]
     }) > 1:
-        raise ValueError("检测到错位或单轨偏移。请先核对起点，或手动编写和声")
+        raise ValueError("分轨可能错位或有单轨偏移。请先核对起点，或手动编写和声")
     parts = [s for s in doc["segments"] if s["id"] in choice]
     rate = doc["rate"]
     if len(parts) != len(choice) or sum(s["end"] - s["start"] for s in parts) > 120 * rate:

@@ -70,6 +70,12 @@ class HarmonyTest(unittest.TestCase):
         self.lead["key"] = 1
         self.assertFalse(self.analyze()["items"])
 
+    def test_conflicting_timing_still_blocks_automatic_harmony(self):
+        self.session()
+        self.doc["alignment"].update(status="uncertain", original_status="inconsistent")
+        with self.assertRaisesRegex(ValueError, "核对起点"):
+            self.analyze()
+
     def test_target_track_transpose_and_range(self):
         self.session()
         self.second["key"] = 2

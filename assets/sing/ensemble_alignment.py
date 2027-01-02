@@ -210,10 +210,76 @@ def _probe(reference, voice, backing, tolerance_ms, *, solo=False):
     return None
 
 
+def _mix_ratio(z, x, y, fixed=None):
+    """Check a static, unshifted sum at every sample, including quiet sections."""
+    # A one-to-one mixer sends almost equal sums to almost equal outputs.
+    # Adjacent reference levels with different sources give dx*a + dy*b ~ 0.
+    order = np.argsort(z)
+    dz, dx, dy = (np.diff(t[order]) for t in (z, x, y))
+    close = ((dz > 0) & (dz < 1e-5 * z.std()) &
+             (np.abs(dx) > .1 * x.std()) & (np.abs(dy) > .1 * y.std()))
+    if close.sum() < 300:
+        return None
+    if fixed is None:
+        d = dx[close]
+        ratio = -np.dot(d, dy[close]) / np.dot(d, d)
+        if not .01 <= ratio <= 100:
+            return None
+        combined = x * ratio + y
+        energy = np.dot(combined, combined)
+        if energy < .1 * (np.dot(x, x) * ratio ** 2 + np.dot(y, y)):
+            return None
+        b = np.dot(combined, z) / energy
+        a = ratio * b
+        if not (.01 <= a <= 100 and .01 <= b <= 100):
+            return None
+    else:
+        a, b = fixed
+
+    # With z sorted, the proposed pre-limiter sum must also be sorted.
+    # Check both slope bounds against ALL earlier samples, not just adjacent
+    # pairs. Only allow round-off local to the samples being compared.
+    v, m, ref = (a * x)[order], (b * y)[order], z[order]
+    before = v + m
+    eps = 4 * np.finfo(np.float32).eps * (abs(v) + abs(m) + abs(ref))
+    for data in (before - .4 * ref, 3 * ref - before):
+        if np.any(np.maximum.accumulate(data - eps) > data + eps):
+            return None
+        if np.any((ref > 0) & (data < -eps)) or np.any((ref < 0) & (data > eps)):
+            return None
+    return a, b
+
+
+def _same_mix(reference, voice, backing):
+    """Require the same gains throughout every channel. Fail closed on gaps."""
+    with ExitStack() as stack:
+        files = [stack.enter_context(sf.SoundFile(p)) for p in (reference, voice, backing)]
+        channels = max(f.channels for f in files)
+        n, rate = files[0].frames, files[0].samplerate
+        width = min(n, 8 * rate, 352800)
+        if width < 2 * rate:
+            return False
+        gains = [None] * channels
+        for origin in range(0, n, width):
+            blocks = track_alignment._read(files, min(origin, n - width), width)
+            for ch in range(channels):
+                signals = (d[:, min(ch, d.shape[1] - 1)] for d in blocks)
+                gains[ch] = _mix_ratio(*signals, fixed=gains[ch])
+                if gains[ch] is None:
+                    return False
+    return True
+
+
 def check(reference, voice, backing):
-    """Keep existing warnings. A silent backing track cannot certify alignment."""
+    """Retain conflicting measurements as uncertain. A silent backing track cannot certify alignment."""
     result = track_alignment.check(reference, voice, backing)
     tracks = result["tracks"]
+    states = {row["status"] for group in tracks.values() for row in group}
+    if (result["status"] == "inconsistent" and states == {"inconsistent", "aligned"}
+            and _same_mix(reference, voice, backing)):
+        result.update(status="uncertain", original_status="inconsistent",
+                      reason="分轨与原混音的波形能对上，但时间检查有分歧。请先试听，不要整体挪轨。")
+        return result
     solo = (result["status"] == "uncertain" and bool(tracks.get("backing"))
             and all(c.get("detail", {}).get("active") == 0 for c in tracks["backing"])
             and all(c["status"] == "aligned" for c in tracks["voice"]))

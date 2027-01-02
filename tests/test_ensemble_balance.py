@@ -143,6 +143,11 @@ class BalanceTest(unittest.TestCase):
         self.assertEqual(proposal["duck_db"], 0)
         self.assertEqual(proposal["gains"]["backing"], 0)
         self.assertTrue(proposal["warnings"])
+        self.doc["alignment"].update(status="uncertain", original_status="inconsistent")
+        pending = self.suggest()
+        self.assertEqual(pending["duck_db"], 0)
+        self.assertEqual(pending["gains"]["backing"], 0)
+        self.assertTrue(pending["warnings"])
 
     def test_smooth_depth_and_recombination_across_blocks(self):
         before, original = self.exported("原始")
