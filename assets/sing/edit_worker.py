@@ -127,7 +127,7 @@ def voice(cfg: dict):
     return vc
 
 
-def render(cfg: dict, y16: np.ndarray, plan: np.ndarray, key: int) -> tuple[np.ndarray, int]:
+def render(cfg: dict, y16: np.ndarray, plan: np.ndarray, key: int, *, wrap_generator=None) -> tuple[np.ndarray, int]:
     """一段干声（16 kHz）按给定音高转成她的声音"""
     vc = voice(cfg)
     s = np.abs(y16).max() / 0.95
@@ -136,7 +136,8 @@ def render(cfg: dict, y16: np.ndarray, plan: np.ndarray, key: int) -> tuple[np.n
     _plan["f0"] = plan
     try:
         with voice_focus.require_retrieval(index, cfg.get("voiceFocus")):
-            out = vc.vc.pipeline(model=vc.hubert_model, net_g=vc.net_g, sid=0, audio=x, pitch=int(key), f0_method="rmvpe", file_index=index,
+            generator = vc.net_g if wrap_generator is None else wrap_generator(vc.net_g)
+            out = vc.vc.pipeline(model=vc.hubert_model, net_g=generator, sid=0, audio=x, pitch=int(key), f0_method="rmvpe", file_index=index,
                              index_rate=float(cfg.get("indexRate", 0.3)) if index else 0, pitch_guidance=vc.use_f0, volume_envelope=0.25,
                              version=vc.version, protect=float(cfg.get("protect", 0.33)), f0_autotune=False, f0_autotune_strength=1.0,
                              proposed_pitch=False, proposed_pitch_threshold=155.0)

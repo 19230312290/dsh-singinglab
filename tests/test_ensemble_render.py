@@ -1,9 +1,11 @@
 from copy import deepcopy
 import os
 from pathlib import Path
+import random
 import sys
 from tempfile import TemporaryDirectory
 from threading import Event
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -17,6 +19,54 @@ import ensemble_worker as worker
 
 
 class TimelineTest(unittest.TestCase):
+    def test_seed_stream_is_independent_of_model_loads_and_continues_across_blocks(self):
+        import edit_worker
+
+        # Simulate Torch randomness consumed by cold voice and lazy pitch
+        # initialization. Some engines also split a block into two calls.
+        rng = random.Random()
+        torch = SimpleNamespace(manual_seed=rng.seed, cuda=SimpleNamespace(is_available=lambda: False))
+        seeds = []
+
+        class Generator:
+            def infer(self, n, *, amplitude):
+                value = rng.random() * amplitude
+                seeds.append(value)
+                return np.full(n, value, np.float32)
+
+        def pipeline(*, net_g, audio, **kwargs):
+            for _ in range(pitch_cost):
+                rng.random()
+            n = len(audio) // 2
+            return np.r_[net_g.infer(n, amplitude=.5), net_g.infer(len(audio)-n, amplitude=.5)]
+
+        def load(cfg):
+            for _ in range(voice_cost):
+                rng.random()
+            return SimpleNamespace(net_g=model, hubert_model=None, vc=SimpleNamespace(pipeline=pipeline),
+                                   use_f0=True, version="v2", tgt_sr=16000)
+
+        model = Generator()
+        state, np_state = random.getstate(), np.random.get_state()
+        self.addCleanup(random.setstate, state)
+        self.addCleanup(np.random.set_state, np_state)
+        with TemporaryDirectory() as tmp, patch.dict(sys.modules, torch=torch), patch.object(edit_worker, "voice", load):
+            src, out = Path(tmp) / "input.wav", Path(tmp) / "output.wav"
+            sf.write(src, np.full(13 * 16000, .1, np.float32), 16000)
+            takes = []
+            for voice_cost, pitch_cost in ((73, 22), (0, 0), (12, 0)):
+                worker._run(dict(source=src, output=out, cfg={}, key=0))
+                takes.append(sf.read(out)[0])
+            np.testing.assert_array_equal(takes[0], takes[1])
+            np.testing.assert_array_equal(takes[0], takes[2])
+            self.assertEqual(len(set(seeds[:4])), 4)
+            self.assertEqual(seeds, seeds[:4] * 3)
+            self.assertNotIn("infer", vars(model))
+            # Regular single-voice edits must still use the unwrapped engine.
+            rng.seed(991)
+            edit_worker.render({}, np.ones(16000), None, 0)
+            self.assertNotIn(seeds[-1], seeds[:4])
+
     def test_short_engine_output_keeps_every_sample_and_the_last_word(self):
         # Simulate the ContentVec shortfall across both 12 s block boundaries.
         rng = np.random.default_rng(585)
@@ -106,6 +156,18 @@ class RenderTest(unittest.TestCase):
                                    locked=True, bypass=True, offset=150, deess=True)
         ed.doc["tracks"][0]["effects"]["eq"]["enabled"] = True
         self.assertEqual(paths, render.cached(self.root, ed.doc))
+
+    def test_order_dependent_v1_cache_is_neither_reused_nor_removed(self):
+        with patch.object(render, "_VERSION", "ensemble-v1"):
+            old = render.render(self.root, self.doc)
+        with self.assertRaises(RuntimeError):
+            render.cached(self.root, self.doc)
+        new = render.render(self.root, self.doc)
+        self.assertNotEqual(new, old)
+        self.assertEqual(len(self.calls), 6)
+        self.assertEqual(render.cached(self.root, self.doc), new)
+        with patch.object(render, "_VERSION", "ensemble-v1"):
+            self.assertEqual(render.cached(self.root, self.doc), old)
 
     def test_cache_corruption_time_and_pitch(self):
         paths = render.render(self.root, self.doc)
