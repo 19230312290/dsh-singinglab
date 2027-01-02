@@ -102,3 +102,44 @@ class ImportTimingTest(unittest.TestCase):
         self.assertEqual(timing.check(*self.paths)["status"], "aligned")
         self.write(self.mix, self.slip(self.v, 5), self.b)
         self.assertNotIn("local_hint", timing.check(*self.paths))
+
+    def test_silent_backing_does_not_hide_a_slip_in_a_matching_solo(self):
+        for lag in (-23, 17):
+            with self.subTest(lag=lag):
+                moved = self.slip(self.v, lag, duration=.085)
+                self.write(-.43 * self.v, moved, np.zeros_like(self.b))
+                before = timing.track_alignment.check(*self.paths)
+                self.assertEqual(before["status"], "uncertain")
+                result = timing.check(*self.paths)
+                self.assertEqual(result["status"], "inconsistent")
+                hint = result["local_hint"]
+                self.assertEqual((hint["track"], hint["lag_ms"]), ("voice", lag))
+                self.assertLess(hint["start"], self.rate * 4.025)
+                self.assertGreater(hint["end"], self.rate * 3.94)
+                self.assertEqual(result["tracks"], before["tracks"])
+
+    def test_solo_evidence_must_be_unique_and_representative(self):
+        empty = np.zeros_like(self.b)
+        echo = self.v + .15 * np.roll(self.v, 800)
+        unrelated = self.b.copy()
+        unrelated[self.rate * 3:self.rate * 5] = self.v[self.rate * 3:self.rate * 5]
+        self.assertIsNone(timing._solo_gain(unrelated, self.v, self.rate))
+        self.assertIsNone(timing._solo_gain(echo, self.v, self.rate))
+        self.assertIsNone(timing._solo_gain(empty, empty, self.rate))
+        for reference in (self.v, echo, unrelated):
+            self.write(reference, self.v, empty)
+            result = timing.check(*self.paths)
+            self.assertEqual(result["status"], "uncertain")
+            self.assertNotIn("local_hint", result)
+
+    def test_solo_hint_survives_import_without_moving_the_original(self):
+        self.write(self.v * .55, self.slip(self.v, 20, duration=.085), self.b * 0)
+        before = [project.digest(f) for f in self.paths]
+        ref, voice, backing = self.paths
+        root = self.root / "solo"
+        project.create(root, "solo", voice, backing, reference=ref)
+        doc = project.load(root)
+        self.assertEqual(doc["alignment"]["local_hint"]["lag_ms"], 20)
+        self.assertEqual(doc["backing"]["offset"], 0)
+        self.assertTrue(all(t["offset"] == 0 for t in doc["tracks"]))
+        self.assertEqual([project.digest(f) for f in self.paths], before)

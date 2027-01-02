@@ -41,6 +41,28 @@ def _gains(mix, voice, music, rate):
     return a, b
 
 
+def _solo_gain(mix, voice, rate):
+    """Prove the reference is a scaled copy of this solo, outside a local edit."""
+    width = round(rate / 4)
+    count = len(voice) // width
+    x, z = (v[:count * width].reshape(count, width) for v in (voice, mix))
+    xx = np.einsum("ij,ij->i", x, x)
+    zz = np.einsum("ij,ij->i", z, z)
+    active = np.maximum(xx, zz) > width * 1e-10
+    shared = np.minimum(xx, zz) > width * 1e-10
+    if shared.sum() < 6:
+        return None
+    gain = np.median(np.einsum("ij,ij->i", x, z)[shared] / xx[shared])
+    if not .01 <= abs(gain) <= 100:
+        return None
+    err = z - gain * x
+    # A single shared phrase in an unrelated recording is not enough.
+    matches = shared & (np.einsum("ij,ij->i", err, err) <= .001 * zz)
+    if matches.sum() < max(6, .8 * active.sum()):
+        return None
+    return gain
+
+
 def _match(x, target, rate, tolerance_ms):
     """Find an actual displaced waveform, not just two voices following the same beat."""
     width, hop, limit, guard = (round(ms * rate / 1000) for ms in (35, 10, 80, 2))
@@ -82,7 +104,7 @@ def _match(x, target, rate, tolerance_ms):
     return None
 
 
-def _probe(reference, voice, backing, tolerance_ms):
+def _probe(reference, voice, backing, tolerance_ms, *, solo=False):
     with ExitStack() as stack:
         files = [stack.enter_context(sf.SoundFile(p)) for p in (reference, voice, backing)]
         n, rate = files[0].frames, files[0].samplerate
@@ -98,12 +120,21 @@ def _probe(reference, voice, backing, tolerance_ms):
             blocks = track_alignment._read(files, start, width)
             for channel in range(channels):
                 mix, v, b = (data[:, min(channel, data.shape[1] - 1)] for data in blocks)
-                factors = _gains(mix, v, b, rate)
-                if factors is None:
-                    continue
-                vocal, music = v * factors[0], b * factors[1]
-                for track, stem, other in (("voice", vocal, music), ("backing", music, vocal)):
-                    hit = _match(stem, mix - other, rate, tolerance_ms)
+                if solo:
+                    if np.any(b):
+                        continue
+                    gain = _solo_gain(mix, v, rate)
+                    if gain is None:
+                        continue
+                    pairs = (("voice", v * gain, mix),)
+                else:
+                    factors = _gains(mix, v, b, rate)
+                    if factors is None:
+                        continue
+                    vocal, music = v * factors[0], b * factors[1]
+                    pairs = (("voice", vocal, mix - music), ("backing", music, mix - vocal))
+                for track, stem, target in pairs:
+                    hit = _match(stem, target, rate, tolerance_ms)
                     if hit:
                         i, j, lag = hit
                         return dict(track=track, channel=channel + 1, start=start + i, end=start + j,
@@ -114,10 +145,14 @@ def _probe(reference, voice, backing, tolerance_ms):
 
 
 def check(reference, voice, backing):
-    """Keep every existing warning. Only add evidence on otherwise aligned imports."""
+    """Keep existing warnings. A silent backing track cannot certify alignment."""
     result = track_alignment.check(reference, voice, backing)
-    if result["status"] == "aligned":
-        hint = _probe(reference, voice, backing, result["tolerance_ms"])
+    tracks = result["tracks"]
+    solo = (result["status"] == "uncertain" and bool(tracks.get("backing"))
+            and all(c.get("detail", {}).get("active") == 0 for c in tracks["backing"])
+            and all(c["status"] == "aligned" for c in tracks["voice"]))
+    if result["status"] == "aligned" or solo:
+        hint = _probe(reference, voice, backing, result["tolerance_ms"], solo=solo)
         if hint is not None:
             name = "人声" if hint["track"] == "voice" else "伴奏"
             direction = "晚" if hint["lag_samples"] > 0 else "早"
